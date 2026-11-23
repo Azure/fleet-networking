@@ -28,6 +28,90 @@ az account set --subscription "${AZURE_SUBSCRIPTION_ID}"
 The setup builds and pushes test images, creates an Azure Container Registry and AKS clusters, and
 assigns Azure roles. Use a test subscription rather than a production subscription.
 
+### AFD certificate-access preflight in Azure Pipelines
+
+Only AFD jobs run the streaming private-key access check, before E2E setup.
+The existing service connection must already have data-plane read access to the
+certificate's backing secret; Contributor on the E2E resource group does not
+grant AKV secret access, and the pipeline does not add Key Vault permissions.
+This preserves the shared-resource-group boundaries introduced in #460.
+
+The pipeline parameters `originKeyVaultName`, `originCertificateSecretName` and
+`originCertificateSecretVersion` populate `ORIGIN_AKV_NAME`,
+`ORIGIN_AKV_CERT_NAME` and `ORIGIN_AKV_CERT_VERSION`. Their defaults identify the
+supplied `akse2efleetkeyvault` / `fleet-e2e-afd-custom-domain-cert` secret at its
+explicit pinned version, not `latest`. Override all three when using another
+approved fixture. Pinning is not proof of access or validity: the authorized CI
+connection must verify that version before any setup. No full live pass is claimed.
+
+The check streams the Base64 PKCS12 secret through OpenSSL and validates its
+private key, without printing or saving private material. Read, decode, PFX and
+key-check failures fail the job before setup; non-AFD jobs skip the secret read.
+This is not proof of certificate name/trust/chain suitability, member CSI
+authorization or working end-to-end TLS. The Go HTTPS fixture still uses
+member-only CSI delivery; this separate CI-agent preflight does not replace it.
+
+### AFD HTTPS in the existing Azure Pipeline
+
+Use the existing definition 489143 and the branch containing these changes.
+Set `afdOnly=true` to skip non-AFD jobs and `enableOriginTLS=true` to enable the
+installed-controller `afd-private-https-proof`. Both parameters default to
+`false`: the normal matrix and its HTTP AFD behavior are unchanged. Enabling
+HTTPS without `afdOnly` still runs the other, unchanged scenarios.
+
+Configure these additional **non-secret** ADO variables before queueing:
+
+| Variable | Value |
+|---|---|
+| `ORIGIN_TLS_HOSTNAME` | Approved precise DNS SAN on the pinned origin certificate |
+| `ORIGIN_AKV_TENANT_ID` | Existing vault/identity tenant UUID |
+| `ORIGIN_AKV_CLIENT_ID` | Existing AKV-readable user-assigned managed identity client UUID |
+| `ORIGIN_AKV_IDENTITY_RESOURCE_ID` | Full ARM resource ID of that existing user-assigned managed identity, including its subscription and RG |
+| `ORIGIN_AKV_IDENTITY_NAME` | Optional name; must agree with the resource ID if both are set. Without a resource ID, the name is resolved only in the test subscription/RG for compatibility |
+
+Use the full identity resource ID when the identity lives outside the test
+subscription or resource group. For example, supply
+`/subscriptions/<identity-subscription>/resourceGroups/<identity-rg>/providers/Microsoft.ManagedIdentity/userAssignedIdentities/<identity-name>`
+as a non-secret ADO variable. The helper validates the resource type and scope,
+does not fall back on an invalid/unreadable ID, and still verifies client/tenant.
+ADO can receive these values as per-run variables where queue-time overrides
+are permitted; no real environment identifiers need to be committed to YAML.
+
+Keep the existing `AZURE_SUBSCRIPTION_ID` configuration and approved AKV reference
+parameters. The job chooses `ORIGIN_TLS_NAMESPACE=https-proof-<E2E_RUN_ID>`; do not
+precreate that namespace. The setup verifies the identity's subscription,
+resource group, client and tenant before provisioning, then enables OIDC,
+Workload Identity and the AKV CSI add-on on the two members only. It creates two
+run-prefixed federated credentials on the existing identity for the members'
+observed issuers and exact namespace/`origin-serving` subject. The service
+connection needs identity-read and federated-credential read/write/delete
+permissions on that exact identity, even when it is in another subscription,
+in addition to the existing approved E2E permissions. Contributor on the test
+RG alone does not grant those permissions. Every member-cluster lookup remains
+in the test subscription/RG; federation uses only the explicit identity scope.
+
+The vault can also live outside the test subscription/RG. Its globally unique
+name and the configured tenant/client identify the CSI data-plane access;
+no separate vault subscription/RG variable is needed. The successful agent
+secret preflight does not prove that the serving identity can read the secret.
+Prefer a dedicated secret-read-only serving identity: reusing a CI identity
+gives serving workloads that identity's other Azure permissions as well.
+
+No vault, certificate, shared identity or AKV role grant is created or deleted.
+The existing identity must already have the required AKV data-plane access and
+network path. These prerequisites are not proved by the agent's certificate
+read. Always-run cleanup removes only exactly verified run credentials before
+AKS cleanup; conflicting credentials, unreadable inventory or unverifiable
+member ownership fail closed and require operator investigation. The run's
+exact HTTPS namespace is included in profile cleanup, with the original hub-UID,
+Gateway-UID/name, controller and resource-scope ownership checks still required.
+Concurrent runs consume two federated-credential slots each on the shared
+identity; failed cleanup must be investigated before reusing its capacity.
+
+Obtain approval for the test subscription, shared resource group and
+setup/federation/test/log/cleanup scope before queueing. Offline checks or a
+pipeline preview are not a successful live TLS run.
+
 ### Shared resource group
 
 Use a pre-created test resource group of your choice. The identity must be able to manage test
@@ -475,6 +559,17 @@ The synthetic controller scenario has no ready private origin, so it does not
 exercise these ARM operations. The separately opted-in private HTTP scenario
 below prepares actual deployment/identity, approval, SDK, traffic and cleanup
 assertions. Its live execution remains deferred.
+
+#### Installed-controller private HTTPS proof (prepared, not live-verified)
+
+HTTPS has a separate `ENABLE_AFD_PRIVATE_HTTPS_PROOF=true` opt-in and
+`afd-private-https-proof` label; ordinary HTTP runs do not select it.
+See the [certificate fixture interface](https-origins-certificates.md#executable-fixture-interface)
+for AKV/Workload Identity identifier inputs, member CSI prerequisites, required
+candidate images, CRD-first setup and
+explicit live-scope approval. The scenario checks both TLS hops, real probes,
+member-local metadata revocation, provider-verified isolation, no HTTP fallback,
+all-ineligible withdrawal and cleanup. It is compiled offline, not live-verified.
 
 #### Installed-controller private HTTP proof (prepared, not live-verified)
 
