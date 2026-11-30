@@ -7,6 +7,7 @@ read/validation errors, allow enough cancellation time for logs and cleanup,
 and prevent shared-group role assignments from being orphaned by interrupted
 AKS cleanup. The user approved this plan and requested a PR update. Do not run
 live Azure E2E or cleanup without separate approval.
+The user later requested removing the new peering and kubelet cleanup tests.
 
 Prior work: [shared E2E resource group](./2026-11-24-1842-shared-e2e-resource-group.md).
 
@@ -32,9 +33,8 @@ role assignments may outlive AKS identities if cleanup is interrupted.
   grants remain until after AKS teardown.
 - Cancellation allows 110 minutes for the two five-minute log steps and the
   90-minute cleanup step, with ten minutes of headroom.
-- Updated the cleanup guide and added command-mock regression cases in the
-  existing AFD command test file. The initial focused tests reproduced both
-  original failures before the fixes.
+- Updated the cleanup guide. Command-mock regressions reproduced both original
+  failures before the fixes, then were removed at the user's request.
 
 ## Validation and remaining risks
 
@@ -42,8 +42,9 @@ role assignments may outlive AKS identities if cleanup is interrupted.
   `GOTOOLCHAIN=go1.26.10 go vet ./test/scripts` passed.
 - Bash syntax, `git diff --check`, and a YAML check confirming that the
   cancellation budget covers the three always-run steps passed.
-- Mock tests cover valid and unowned peerings, Azure read errors, role deletion
-  failure, cluster deletion failure, and retry after kubelet grant removal.
+- Removed mock tests had covered valid and unowned peerings, Azure read errors,
+  role deletion failure, cluster deletion failure, and retry after grant removal.
+  These regressions are no longer retained.
 - No live Azure operations were run. Control-plane grants are intentionally
   retained through AKS deletion; an interruption after identity removal could
   still leave such grants if Azure does not remove them automatically.
