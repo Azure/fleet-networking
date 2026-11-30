@@ -15,7 +15,7 @@ Prior work: [shared E2E resource group](./2026-11-24-1842-shared-e2e-resource-gr
 1. [x] Add focused offline regressions for peering failures and interruption-safe role cleanup.
 2. [x] Fix peering validation, cancellation budget, and role cleanup ordering without removing permissions needed for AKS teardown.
 3. [x] Run targeted offline tests and syntax checks; record limitations.
-4. [ ] Commit and push the PR branch.
+4. [x] Commit and push the PR branch.
 
 ## Before
 
@@ -47,3 +47,4 @@ role assignments may outlive AKS identities if cleanup is interrupted.
 - No live Azure operations were run. Control-plane grants are intentionally
   retained through AKS deletion; an interruption after identity removal could
   still leave such grants if Azure does not remove them automatically.
+- Pushed the implementation and checks to PR #460.
