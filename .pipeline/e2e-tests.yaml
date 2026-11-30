@@ -58,7 +58,7 @@ jobs:
     - job: ${{ scenario.key }}
       displayName: Fleet networking E2E (${{ scenario.value.SCENARIO }})
       timeoutInMinutes: ${{ scenario.value.E2E_JOB_TIMEOUT }}
-      cancelTimeoutInMinutes: 30
+      cancelTimeoutInMinutes: 110
       variables:
         SCENARIO: ${{ scenario.value.SCENARIO }}
         AZURE_NETWORK_SETTING: ${{ scenario.value.AZURE_NETWORK_SETTING }}

@@ -5,7 +5,7 @@
 # 3. Verify VNet peerings, controller profiles, the hub identity and the AFD test principal.
 # 4. Collect and validate run-owned identities, node resource groups and role assignments.
 # 5. Stop hub controllers when needed and delete verified Traffic Manager and Front Door profiles.
-# 6. Remove node-group role assignments, delete AKS clusters and wait for node groups to disappear.
+# 6. Remove node-group and kubelet role assignments, delete AKS clusters and wait for node groups to disappear.
 # 7. Remove remaining role assignments, peerings, public IPs, VNets, registries and identities.
 # 8. Verify that no run-owned resources or controller profiles remain, preserving the shared group.
 #
@@ -51,15 +51,21 @@ owned="$(jq --arg run "$E2E_RUN_ID" '[.[] | select(.tags["fleet-e2e-run"] == $ru
 vnet_names="$(jq -r '.[] | select((.type | ascii_downcase) == "microsoft.network/virtualnetworks") | .name' <<<"$owned")"
 read_peerings() {
   local name="$1" vnet_id="$group_id/providers/Microsoft.Network/virtualNetworks/$1" peerings
-  peerings="$(az network vnet peering list --subscription "$AZURE_SUBSCRIPTION_ID" \
-    --resource-group "$AZURE_RESOURCE_GROUP" --vnet-name "$name" -o json)"
-  jq -e --arg vnet "$vnet_id" --argjson owned "$owned" '
+  if ! peerings="$(az network vnet peering list --subscription "$AZURE_SUBSCRIPTION_ID" \
+    --resource-group "$AZURE_RESOURCE_GROUP" --vnet-name "$name" -o json)"; then
+    echo "error: failed to read peerings for $name" >&2
+    return 1
+  fi
+  if ! jq -e --arg vnet "$vnet_id" --argjson owned "$owned" '
     type == "array" and all(.[];
       (.id | ascii_downcase) == (($vnet + "/virtualNetworkPeerings/" + .name) | ascii_downcase) and
       (.remoteVirtualNetwork.id | ascii_downcase) as $remote |
       any($owned[]; (.type | ascii_downcase) == "microsoft.network/virtualnetworks" and
         (.id | ascii_downcase) == $remote and $remote != ($vnet | ascii_downcase)))
-  ' <<<"$peerings" >/dev/null
+  ' <<<"$peerings" >/dev/null; then
+    echo "error: refusing unverified peerings for $name" >&2
+    return 1
+  fi
   printf '%s\n' "$peerings"
 }
 while IFS= read -r name; do
@@ -210,7 +216,7 @@ selected_assignments="$(jq -c --arg group "$group_id" --arg caller "$recorded_ca
         (["acdd72a7-3385-48ef-bd42-f606fba81ae7", "4d97b98b-1d4f-4787-a291-c67834d212e7",
           "de2b316d-7a2c-4143-b4cd-c148f6a355a1"] | index($role)) != null) or
        ($caller != "" and $principal == $caller and $role == "4d97b98b-1d4f-4787-a291-c67834d212e7"))))
-  ) | {id, scope, name}]
+  ) | {id, scope, name, principalId}]
 ' <<<"$assignments")"
 if ! jq -e 'all(.[];
   (.name | test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) and
@@ -221,9 +227,14 @@ if ! jq -e 'all(.[];
 fi
 node_assignment_ids="$(jq -r --argjson scopes "$node_scope_json" \
   '.[] | select((.scope | ascii_downcase) as $scope | $scopes | any((ascii_downcase) == $scope)) | .id' <<<"$selected_assignments")"
-group_assignment_ids="$(jq -r --arg group "$group_id" \
+kubelet_assignment_ids="$(jq -r --arg group "$group_id" --argjson kubelets "$kubelet_json" \
+  '.[] | select(((.scope | ascii_downcase) == ($group | ascii_downcase) or
+    (.scope | ascii_downcase | startswith(($group | ascii_downcase) + "/"))) and
+    (.principalId as $principal | $kubelets | any(. == $principal))) | .id' <<<"$selected_assignments")"
+group_assignment_ids="$(jq -r --arg group "$group_id" --argjson kubelets "$kubelet_json" \
   '.[] | select((.scope | ascii_downcase) == ($group | ascii_downcase) or
-    (.scope | ascii_downcase | startswith(($group | ascii_downcase) + "/"))) | .id' <<<"$selected_assignments")"
+    (.scope | ascii_downcase | startswith(($group | ascii_downcase) + "/"))) |
+    select(.principalId as $principal | $kubelets | any(. == $principal) | not) | .id' <<<"$selected_assignments")"
 
 if [[ -n "$hub_uid" ]]; then
   for deployment in hub-net-controller-manager hub-gateway-controller-manager; do
@@ -258,6 +269,11 @@ while IFS= read -r id; do
   [[ -n "$id" ]] || continue
   az role assignment delete --ids "$id"
 done <<<"$node_assignment_ids"
+
+while IFS= read -r id; do
+  [[ -n "$id" ]] || continue
+  az role assignment delete --ids "$id"
+done <<<"$kubelet_assignment_ids"
 
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue

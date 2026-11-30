@@ -100,6 +100,129 @@ fi
 	}
 }
 
+func TestCleanupPeeringValidation(t *testing.T) {
+	contents := readAFDFile(t, "cleanup-shared-group.sh")
+	_, after, found := strings.Cut(contents, "read_peerings() {")
+	if !found {
+		t.Fatal("peering reader not found")
+	}
+	body, _, found := strings.Cut(after, "\n}\n")
+	if !found {
+		t.Fatal("peering reader is incomplete")
+	}
+	for _, tt := range []struct {
+		name, mode string
+		wantError  bool
+	}{
+		{"owned peering", "valid", false},
+		{"unowned target", "unowned", true},
+		{"Azure read fails", "failure", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			afdTestEnvironment(t)
+			dir := t.TempDir()
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("PEERING_MODE", tt.mode)
+			writeAFDCommand(t, filepath.Join(dir, "az"), `#!/bin/bash
+set -euo pipefail
+if [[ "$PEERING_MODE" == failure ]]; then echo "injected read failure" >&2; exit 1; fi
+target=b
+[[ "$PEERING_MODE" != unowned ]] || target=outside
+jq -cn --arg target "$target" '[{"name":"p","id":"/group/providers/Microsoft.Network/virtualNetworks/a/virtualNetworkPeerings/p","remoteVirtualNetwork":{"id":("/group/providers/Microsoft.Network/virtualNetworks/" + $target)}}]'
+`)
+			script := `set -euo pipefail
+group_id=/group
+owned='[{"type":"Microsoft.Network/virtualNetworks","id":"/group/providers/Microsoft.Network/virtualNetworks/a"},{"type":"Microsoft.Network/virtualNetworks","id":"/group/providers/Microsoft.Network/virtualNetworks/b"}]'
+read_peerings() {` + body + `
+}
+peerings="$(read_peerings a)"
+echo "verified: $peerings"
+`
+			output, err := runAFDScript(t, "-c", script)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("unexpected result: %s: %v", output, err)
+			}
+			if tt.wantError && strings.Contains(output, "verified:") {
+				t.Fatalf("unverified peerings were returned: %s", output)
+			}
+		})
+	}
+}
+
+func TestCleanupKubeletGrantsBeforeClusterDeletion(t *testing.T) {
+	contents := readAFDFile(t, "cleanup-shared-group.sh")
+	_, after, found := strings.Cut(contents, `assignments="$(az role assignment list`)
+	if !found {
+		t.Fatal("role assignment selection not found")
+	}
+	body, _, found := strings.Cut(after, "\nwhile IFS= read -r name; do\n  [[ -n \"$name\" ]] || continue\n  peerings=")
+	if !found {
+		t.Fatal("role cleanup section is incomplete")
+	}
+	for _, mode := range []string{"success", "role-fails", "cluster-fails", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			afdTestEnvironment(t)
+			dir := t.TempDir()
+			log := filepath.Join(dir, "commands")
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CLEANUP_TEST_LOG", log)
+			t.Setenv("CLEANUP_TEST_MODE", mode)
+			writeAFDCommand(t, filepath.Join(dir, "az"), `#!/bin/bash
+set -euo pipefail
+echo "$*" >>"$CLEANUP_TEST_LOG"
+group="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP"
+case "$1 $2 $3" in
+  "role assignment list")
+    jq -cn --arg group "$group" --arg mode "$CLEANUP_TEST_MODE" '[
+      {name:"11111111-1111-1111-1111-111111111111",scope:$group,principalId:"kubelet",roleDefinitionId:"/roles/ec156ff8-a8d1-4d15-830c-5b80698ca432"},
+      {name:"22222222-2222-2222-2222-222222222222",scope:$group,principalId:"control",roleDefinitionId:"/roles/4d97b98b-1d4f-4787-a291-c67834d212e7"}
+    ] | map(select($mode != "retry" or .principalId != "kubelet") |
+      . + {id:(.scope + "/providers/Microsoft.Authorization/roleAssignments/" + .name)})'
+    ;;
+  "role assignment delete")
+    if [[ "$CLEANUP_TEST_MODE" == role-fails && "$*" == *11111111-1111-1111-1111-111111111111* ]]; then exit 1; fi
+    ;;
+  "aks show "*)
+    jq -cn --arg id "$group/providers/Microsoft.ContainerService/managedClusters/test-hub" --arg run "$E2E_RUN_ID" \
+      '{id:$id,tags:{source:"fleet-networking","fleet-e2e-run":$run}}'
+    ;;
+  "aks delete "*) [[ "$CLEANUP_TEST_MODE" != cluster-fails ]] ;;
+  "aks wait "*) ;;
+  *) echo "unexpected Azure command: $*" >&2; exit 1 ;;
+esac
+`)
+			script := `set -euo pipefail
+group_id="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP"
+principal_json='["kubelet","control"]'
+kubelet_json='["kubelet"]'
+node_scope_json='[]'
+recorded_caller=""
+node_groups=()
+hub_uid=""
+profiles='[]'
+cluster_names=test-hub
+assignments="$(az role assignment list` + body
+			output, err := runAFDScript(t, "-c", script)
+			if (err != nil) != (mode == "role-fails" || mode == "cluster-fails") {
+				t.Fatalf("unexpected cleanup result: %s: %v", output, err)
+			}
+			commands := readAFDFile(t, log)
+			kubeletDelete := strings.Index(commands, "role assignment delete --ids /subscriptions/test-subscription/resourceGroups/test-rg/providers/Microsoft.Authorization/roleAssignments/11111111-1111-1111-1111-111111111111")
+			clusterDelete := strings.Index(commands, "aks delete ")
+			controlDelete := strings.Index(commands, "role assignment delete --ids /subscriptions/test-subscription/resourceGroups/test-rg/providers/Microsoft.Authorization/roleAssignments/22222222-2222-2222-2222-222222222222")
+			if (mode != "retry" && kubeletDelete < 0) ||
+				(mode == "retry" && kubeletDelete >= 0) ||
+				(mode == "role-fails" && clusterDelete >= 0) ||
+				(mode != "role-fails" && clusterDelete < 0) ||
+				(kubeletDelete >= 0 && clusterDelete >= 0 && kubeletDelete > clusterDelete) ||
+				(mode == "cluster-fails" && controlDelete >= 0) ||
+				((mode == "success" || mode == "retry") && controlDelete < clusterDelete) {
+				t.Fatalf("unsafe cleanup order:\n%s", commands)
+			}
+		})
+	}
+}
+
 func TestAFDCommandFailureStopsWork(t *testing.T) {
 	tests := []struct {
 		name, script, command, forbidden string

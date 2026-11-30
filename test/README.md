@@ -55,7 +55,8 @@ auto-approval and arrange manual approval by an authorized PLS owner.
 `make e2e-cleanup` removes only verified run-owned resources and **never deletes the resource
 group**. Keep the same run ID, kubeconfig and, for AFD auto-approval, principal ID for cleanup.
 If cleanup fails, inspect remaining resources before retrying; there is no automatic stale-run
-sweeper.
+sweeper. Cleanup removes verified kubelet role assignments before deleting AKS clusters; other
+cluster identity grants remain until cluster teardown completes.
 
 Cleanup checks resource ownership but does not prevent deletion of resources from another run
 using the same ID. It is not an Azure security boundary: an identity with Contributor on the group
