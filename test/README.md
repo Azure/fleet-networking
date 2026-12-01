@@ -119,9 +119,8 @@ docker run --rm --network=none fleet-networking/hub-gateway-controller-manager:d
 
 The image uses the existing Azure Linux distroless/nonroot policy and compiles
 the complete manager package. AFD remains disabled by default. Ordinary
-`make image`/`make push` bundles include Gateway, reusing the existing GHCR and
-MCR publication paths. MCR uses the existing architecture-suffix/manifest pattern
-and skips Gateway manifests for older releases that did not publish it.
+`make image`/`make push` bundles include Gateway, reusing the existing GHCR
+publication path. The MCR build/publish workflow has been removed.
 No build/push installs or enables the controller.
 
 The unit/integration workflow checks bundle membership, output modes and

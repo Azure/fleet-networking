@@ -46,10 +46,8 @@ Both `image.repository` and `image.tag` are required. Select a release whose
 publication you have verified; source wiring does not prove an image exists.
 Gateway uses the same delivery path as the other controllers: `make image`
 includes its local build and `make push` includes registry publication.
-The existing GHCR workflow invokes that push bundle; the existing MCR workflow
-supplies amd64/arm64 tags and combines their manifests using buildx imagetools.
-Historical releases that did not publish Gateway skip its MCR manifest steps.
-No additional registry or release workflow is introduced.
+The existing GHCR workflow invokes that push bundle. The MCR build/publish
+workflow has been removed; no additional registry or release workflow is introduced.
 
 For an isolated local build, use
 `make image-hub-gateway-controller-manager REGISTRY=<registry> TAG=<tag>` in a
