@@ -99,7 +99,7 @@ jobs:
         - bash: |
             set -euo pipefail
             : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID as a non-secret ADO pipeline variable}"
-            for tool in az docker helm kubectl jq yq make timeout sha256sum; do
+            for tool in az docker helm kubectl jq yq make timeout sha256sum openssl base64; do
               command -v "$tool"
             done
             go version
@@ -114,6 +114,24 @@ jobs:
             mkdir -p "$LOG_DIR"
           displayName: Check E2E prerequisites
           timeoutInMinutes: 15
+
+        - task: AzureCLI@2
+          displayName: Check AFD backend private key access
+          timeoutInMinutes: 5
+          inputs:
+            azureSubscription: ${{ parameters.serviceConnection }}
+            scriptType: bash
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            visibleAzLogin: false
+            inlineScript: |
+              set -euo pipefail
+              az keyvault secret show --vault-name akse2efleetkeyvault \
+                --name fleet-networking-afd-backend --query value -o tsv --only-show-errors |
+                base64 --decode |
+                openssl pkcs12 -passin pass: -nocerts -nodes |
+                openssl pkey -noout -check >/dev/null
+              echo "AFD backend private key access verified."
 
         - task: AzureCLI@2
           displayName: Set up E2E environment
