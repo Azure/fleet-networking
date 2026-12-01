@@ -79,7 +79,7 @@ Clients -> public AFD Premium edge -> Private Link -> member PLS
 | Backend resolution | Private resolver, parent/namespace authorization, same-namespace ServiceImport backends, indexed lookups and dependency watches | Live evidence; cross-namespace backends deferred |
 | Member transport | Optional private-origin transport, opt-in read-only ILB/PLS discovery, hub resolution and weight publication independent of Traffic Manager | Envtest and live Azure verification |
 | E2E | Gateway CRDs, builders, live API round-trip scenario | Running Gateway controllers, Azure provisioning, approval transitions and traffic assertions |
-| Packaging | Package-based build/run, existing image/push and GHCR/MCR delivery integration, separate local image target, disabled-default Gateway chart with scoped RBAC/existing identity, image/chart CI definitions | Actual container/registry/multiarchitecture verification, live RBAC/identity verification and opt-in E2E deployment |
+| Packaging | Package-based build/run, existing image/push and GHCR delivery integration, separate local image target, disabled-default Gateway chart with scoped RBAC/existing identity, image/chart CI definitions | Actual container/registry/multiarchitecture verification, live RBAC/identity verification and opt-in E2E deployment |
 
 ## Decisions to close before dependent implementation
 
@@ -342,8 +342,8 @@ the manual-approval preview depend on an uncommitted service-team capability.
 `charts/hub-gateway-controller-manager` are implemented. Real Helm tests cover
 conditional cluster RBAC/class creation, existing platform Secret/account wiring,
 namespace/identity/probes and invalid configuration; read-only CI runs that suite.
-Existing Makefile image/push bundles and GHCR/MCR workflows now include Gateway,
-with dry-run bundle/output/tag contracts and MCR historical-release handling.
+Existing Makefile image/push bundles and the GHCR workflow now include Gateway,
+with dry-run bundle/output/tag contracts. The MCR build/publish workflow has been removed.
 The member chart already exposes `enablePrivateLinkOriginDiscovery`, which must
 be enabled independently by the operator. Actual image publication/container
 execution, multiarchitecture proof, live installation/RBAC/identity and private
@@ -811,8 +811,8 @@ Cleanup completes after observed deletion, not merely after a delete submission.
   independent behavior. This does not verify ongoing cache freshness or satisfy
   provider enablement gates. Image/build/smoke-CI wiring is also defined: the
   dedicated local target builds the complete package, and the ordinary image/push
-  bundles now include it through the existing GHCR/MCR paths. MCR retains its
-  architecture tag/manifest convention and skips absent historical components.
+  bundles now include it through the existing GHCR path. The MCR build/publish
+  workflow has been removed.
   GNU make dry-run CI checks delivery contracts before the real nonroot image
   build and network-isolated entrypoint smoke. The independent disabled-default
   chart now supplies enabled-only Gateway/Fleet cluster RBAC, namespace-scoped leader

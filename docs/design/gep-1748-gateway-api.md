@@ -159,8 +159,7 @@ The manager has a separate Dockerfile and explicit local
 `make image-hub-gateway-controller-manager` target. Native build/run targets
 compile the complete command package, including Azure/readiness helpers.
 The existing image/push bundles now include Gateway; GHCR uses the same
-`make push` path and MCR extends its existing architecture-tag/manifest steps, skipping
-Gateway for historical releases that did not publish it. AFD stays disabled by
+`make push` path. The MCR build/publish workflow has been removed. AFD stays disabled by
 default. Linux CI verifies GNU make dry-run delivery contracts and defines a real
 image build, nonroot-identity check and network-isolated entrypoint `--help`
 smoke. Container/registry verification is pending those executions, not
