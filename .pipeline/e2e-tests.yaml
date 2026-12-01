@@ -127,7 +127,7 @@ jobs:
             inlineScript: |
               set -euo pipefail
               az keyvault secret show --vault-name akse2efleetkeyvault \
-                --name fleet-networking-afd-backend --query value -o tsv --only-show-errors |
+                --name fleet-e2e-afd-custom-domain-cert --query value -o tsv --only-show-errors |
                 base64 --decode |
                 openssl pkcs12 -passin pass: -nocerts -nodes |
                 openssl pkey -noout -check >/dev/null

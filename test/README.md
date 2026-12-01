@@ -29,7 +29,7 @@ The setup builds and pushes test images, creates an Azure Container Registry and
 assigns Azure roles. Use a test subscription rather than a production subscription.
 
 Every Azure Pipelines E2E scenario checks that its service connection can read the
-`fleet-networking-afd-backend` certificate secret from `akse2efleetkeyvault` and that it
+`fleet-e2e-afd-custom-domain-cert` certificate secret from `akse2efleetkeyvault` and that it
 contains a private key. The check fails the job if access or key validation fails; it
 does not print or save the key. Grant the pipeline identity secret-read access to that
 certificate before running the pipeline.
