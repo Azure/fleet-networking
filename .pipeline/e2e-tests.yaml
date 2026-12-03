@@ -11,6 +11,21 @@ parameters:
   - name: serviceConnection
     type: string
     default: 'aks-devinfra-fleet-networking-e2e-wif'
+  - name: afdOnly
+    type: boolean
+    default: false
+  - name: enableOriginTLS
+    type: boolean
+    default: false
+  - name: originKeyVaultName
+    type: string
+    default: 'akse2efleetkeyvault'
+  - name: originCertificateSecretName
+    type: string
+    default: 'fleet-e2e-afd-custom-domain-cert'
+  - name: originCertificateSecretVersion
+    type: string
+    default: 'aa07ccc755a8427bb863f18ed3230f93'
   - name: scenarios
     type: object
     default:
@@ -57,6 +72,7 @@ jobs:
   - ${{ each scenario in parameters.scenarios }}:
     - job: ${{ scenario.key }}
       displayName: Fleet networking E2E (${{ scenario.value.SCENARIO }})
+      condition: and(succeeded(), or(eq('${{ parameters.afdOnly }}', 'false'), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true')))
       timeoutInMinutes: ${{ scenario.value.E2E_JOB_TIMEOUT }}
       cancelTimeoutInMinutes: 110
       variables:
@@ -64,8 +80,14 @@ jobs:
         AZURE_NETWORK_SETTING: ${{ scenario.value.AZURE_NETWORK_SETTING }}
         ENABLE_TRAFFIC_MANAGER: ${{ lower(scenario.value.ENABLE_TRAFFIC_MANAGER) }}
         ENABLE_AZURE_FRONT_DOOR: ${{ lower(scenario.value.ENABLE_AZURE_FRONT_DOOR) }}
+        ENABLE_AFD_PRIVATE_HTTPS_PROOF: ${{ lower(and(parameters.enableOriginTLS, eq(lower(scenario.value.ENABLE_AZURE_FRONT_DOOR), 'true'))) }}
+        ENABLE_ORIGIN_TLS: '$(ENABLE_AFD_PRIVATE_HTTPS_PROOF)'
+        ORIGIN_AKV_NAME: ${{ parameters.originKeyVaultName }}
+        ORIGIN_AKV_CERT_NAME: ${{ parameters.originCertificateSecretName }}
+        ORIGIN_AKV_CERT_VERSION: ${{ parameters.originCertificateSecretVersion }}
         AZURE_RESOURCE_GROUP: 'fleet-networking-e2e'
         E2E_RUN_ID: '$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
+        ORIGIN_TLS_NAMESPACE: 'https-proof-$(E2E_RUN_ID)'
         ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL: '$(ENABLE_AZURE_FRONT_DOOR)'
         RETAIN_AFD_E2E_SETUP: 'false'
         BUILDX_BUILDER_NAME: 'fleet-e2e-$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
@@ -99,7 +121,7 @@ jobs:
         - bash: |
             set -euo pipefail
             : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID as a non-secret ADO pipeline variable}"
-            for tool in az docker helm kubectl jq yq make timeout sha256sum; do
+            for tool in az docker helm kubectl jq yq make timeout sha256sum openssl base64; do
               command -v "$tool"
             done
             go version
@@ -114,6 +136,33 @@ jobs:
             mkdir -p "$LOG_DIR"
           displayName: Check E2E prerequisites
           timeoutInMinutes: 15
+
+        - task: AzureCLI@2
+          displayName: Check AFD backend private key access
+          condition: and(succeeded(), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true'))
+          timeoutInMinutes: 5
+          inputs:
+            azureSubscription: ${{ parameters.serviceConnection }}
+            scriptType: bash
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            visibleAzLogin: false
+            inlineScript: |
+              set +x
+              set -euo pipefail
+              : "${ORIGIN_AKV_NAME:?Set the originKeyVaultName pipeline parameter}"
+              : "${ORIGIN_AKV_CERT_NAME:?Set the originCertificateSecretName pipeline parameter}"
+              if [[ ! "${ORIGIN_AKV_CERT_VERSION:-}" =~ ^[0-9a-fA-F]{32}$ ]]; then
+                echo "error: originCertificateSecretVersion must pin an exact 32-hex-digit backing-secret version" >&2
+                exit 1
+              fi
+              az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
+                --name "$ORIGIN_AKV_CERT_NAME" --version "$ORIGIN_AKV_CERT_VERSION" \
+                --query value -o tsv --only-show-errors |
+                base64 --decode |
+                openssl pkcs12 -passin pass: -nocerts -nodes |
+                openssl pkey -noout -check >/dev/null
+              echo "AFD backend private key access verified."
 
         - task: AzureCLI@2
           displayName: Set up E2E environment
@@ -135,7 +184,13 @@ jobs:
               # Role assignments to the test principal follow the service connection that runs this job.
               E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
               export E2E_TEST_PRINCIPAL_ID
+              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+                bash test/scripts/origin-tls-federation.sh preflight
+              fi
               make e2e-setup
+              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+                bash test/scripts/origin-tls-federation.sh setup
+              fi
 
         - bash: |
             set -euo pipefail
@@ -200,4 +255,7 @@ jobs:
               set -euo pipefail
               E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
               export E2E_TEST_PRINCIPAL_ID
+              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+                bash test/scripts/origin-tls-federation.sh cleanup
+              fi
               make e2e-cleanup
