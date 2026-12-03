@@ -736,6 +736,17 @@ func (r *Reconciler) updateTrafficManagerEndpointsAndUpdateStatusIfUnknown(ctx c
 	return acceptedEndpoints, badEndpointsError, nil
 }
 
+// internalServiceExportIndexerFunc indexes InternalServiceExports by the namespaced name of their exported Services.
+// Member clusters only export Services to their reserved namespaces in the hub cluster; InternalServiceExports
+// created elsewhere are left out of the index so that they never take part in resolution.
+func internalServiceExportIndexerFunc(o client.Object) []string {
+	internalSvcExport, ok := o.(*fleetnetv1alpha1.InternalServiceExport)
+	if !ok || !objectmeta.IsMemberReservedNamespace(internalSvcExport.Namespace) {
+		return []string{}
+	}
+	return []string{internalSvcExport.Spec.ServiceReference.NamespacedName}
+}
+
 // SetupWithManager sets up the controller with the Manager to watch for changes on TrafficManagerProfile, ServiceImport and InternalServiceExport and reconcile TrafficManagerBackend.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, disableInternalServiceExportIndexer bool) error {
 	// set up an index for efficient trafficManagerBackend lookup
@@ -765,13 +776,6 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, dis
 
 	// add index to quickly query internalServiceExport list by service
 	if !disableInternalServiceExportIndexer {
-		internalServiceExportIndexerFunc := func(o client.Object) []string {
-			name, ok := o.(*fleetnetv1alpha1.InternalServiceExport)
-			if !ok {
-				return []string{}
-			}
-			return []string{name.Spec.ServiceReference.NamespacedName}
-		}
 		if err := mgr.GetFieldIndexer().IndexField(ctx, &fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportIndexerFunc); err != nil {
 			klog.ErrorS(err, "Failed to create index", "field", exportedServiceFieldNamespacedName)
 			return err

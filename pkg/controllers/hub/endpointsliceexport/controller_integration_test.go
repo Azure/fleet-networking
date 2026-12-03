@@ -482,6 +482,57 @@ var _ = Describe("endpointsliceexport controller", func() {
 		})
 	})
 
+	Context("endpointsliceexport outside member reserved namespaces", func() {
+		var endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport
+		var svcImport *fleetnetv1alpha1.ServiceImport
+		nonReservedEndpointSliceExportKey := types.NamespacedName{Namespace: memberUserNS, Name: endpointSliceExportName}
+
+		BeforeEach(func() {
+			endpointSliceExport = ipv4EndpointSliceExport()
+			endpointSliceExport.Namespace = memberUserNS
+			endpointSliceExport.Finalizers = []string{}
+			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
+
+			// Create the ServiceImport after the EndpointSliceExport so that ServiceImport events also attempt
+			// to enqueue the EndpointSliceExport.
+			svcImport = unfulfilledAndRequestedServiceImport()
+			Expect(hubClient.Create(ctx, svcImport)).Should(Succeed())
+			fulfillSvcImport(svcImport)
+			Expect(hubClient.Status().Update(ctx, svcImport)).Should(Succeed())
+		})
+
+		AfterEach(func() {
+			Expect(hubClient.Delete(ctx, endpointSliceExport)).Should(Succeed())
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, nonReservedEndpointSliceExportKey, endpointSliceExport)
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+
+			Expect(hubClient.Delete(ctx, svcImport)).Should(Succeed())
+			// Confirm that ServiceImport is deleted; this helps make the test less flaky.
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, svcImportKey, svcImport)
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+		})
+
+		It("should not reconcile the endpointsliceexport", func() {
+			Consistently(func() bool {
+				endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}
+				if err := hubClient.List(ctx, endpointSliceImportList); err != nil {
+					return false
+				}
+				if len(endpointSliceImportList.Items) != 0 {
+					return false
+				}
+
+				endpointSliceExport := &fleetnetv1alpha1.EndpointSliceExport{}
+				if err := hubAPIReader.Get(ctx, nonReservedEndpointSliceExportKey, endpointSliceExport); err != nil {
+					return false
+				}
+				return len(endpointSliceExport.Finalizers) == 0
+			}, consistentlyDuration, consistentlyInterval).Should(BeTrue())
+		})
+	})
+
 	Context("new endpointsliceexport", func() {
 		var endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport
 		var svcImport *fleetnetv1alpha1.ServiceImport

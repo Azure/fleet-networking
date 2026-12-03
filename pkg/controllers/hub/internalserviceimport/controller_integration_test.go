@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -372,6 +373,60 @@ var _ = Describe("internalserviceimport controller", Ordered, func() {
 
 				return cmp.Equal(svcImport.Finalizers, []string{svcImportCleanupFinalizer})
 			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+		})
+	})
+
+	Context("internalserviceimport outside member reserved namespaces", FlakeAttempts(3), func() {
+		var internalSvcImport *fleetnetv1alpha1.InternalServiceImport
+		var svcImport *fleetnetv1alpha1.ServiceImport
+		nonReservedInternalSvcImportKey := types.NamespacedName{Namespace: memberUserNS, Name: internalSvcImportName}
+
+		BeforeEach(func() {
+			internalSvcImport = unfulfilledInternalServiceImport()
+			internalSvcImport.Namespace = memberUserNS
+			Expect(hubClient.Create(ctx, internalSvcImport)).Should(Succeed())
+
+			// Create the ServiceImport after the InternalServiceImport so that ServiceImport events also attempt
+			// to enqueue the InternalServiceImport.
+			svcImport = unfulfilledAndRequestedServiceImport()
+			svcImport.Annotations = nil
+			svcImport.Finalizers = []string{}
+			Expect(hubClient.Create(ctx, svcImport)).Should(Succeed())
+			fulfillServiceImport(svcImport)
+			Expect(hubClient.Status().Update(ctx, svcImport)).Should(Succeed())
+		})
+
+		AfterEach(func() {
+			Expect(hubClient.Delete(ctx, internalSvcImport)).Should(Succeed())
+			// Confirm that InternalServiceImport is deleted; this helps make the test less flaky.
+			Eventually(func() bool {
+				return errors.IsNotFound(hubClient.Get(ctx, nonReservedInternalSvcImportKey, &fleetnetv1alpha1.InternalServiceImport{}))
+			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+
+			Expect(hubClient.Delete(ctx, svcImport)).Should(Succeed())
+			// Confirm that ServiceImport is deleted; this helps make the test less flaky.
+			Eventually(func() bool {
+				return errors.IsNotFound(hubClient.Get(ctx, svcImportKey, &fleetnetv1alpha1.ServiceImport{}))
+			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+		})
+
+		It("should not reconcile the internalserviceimport", func() {
+			Consistently(func() bool {
+				internalSvcImport := &fleetnetv1alpha1.InternalServiceImport{}
+				if err := hubClient.Get(ctx, nonReservedInternalSvcImportKey, internalSvcImport); err != nil {
+					return false
+				}
+				if len(internalSvcImport.Finalizers) != 0 || !cmp.Equal(internalSvcImport.Status, fleetnetv1alpha1.ServiceImportStatus{}) {
+					return false
+				}
+
+				svcImport := &fleetnetv1alpha1.ServiceImport{}
+				if err := hubClient.Get(ctx, svcImportKey, svcImport); err != nil {
+					return false
+				}
+				_, claimed := svcImport.Annotations[objectmeta.ServiceImportAnnotationServiceInUseBy]
+				return !claimed && len(svcImport.Finalizers) == 0
+			}, consistentlyDuration, consistentlyInterval).Should(BeTrue())
 		})
 	})
 

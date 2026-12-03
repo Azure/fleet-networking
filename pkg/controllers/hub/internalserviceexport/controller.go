@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -249,7 +250,9 @@ func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fl
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Member clusters only export Services to their reserved namespaces in the hub cluster; skip
+	// InternalServiceExports created elsewhere.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&fleetnetv1alpha1.InternalServiceExport{}).
+		For(&fleetnetv1alpha1.InternalServiceExport{}, builder.WithPredicates(objectmeta.MemberReservedNamespacePredicate())).
 		Complete(r)
 }

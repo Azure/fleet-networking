@@ -19,7 +19,7 @@ import (
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
-	"go.goms.io/fleet-networking/pkg/common/hubconfig"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
 const (
@@ -124,7 +124,7 @@ func DependentRoutes(ctx context.Context, reader client.Reader, object client.Ob
 	if err := reader.List(ctx, &routes, options...); err != nil {
 		return nil, err
 	}
-	if namespace, ok := object.(*corev1.Namespace); ok && strings.HasPrefix(namespace.Name, strings.TrimSuffix(hubconfig.HubNamespaceNameFormat, "%s")) {
+	if namespace, ok := object.(*corev1.Namespace); ok && objectmeta.IsMemberReservedNamespace(namespace.Name) {
 		// Reserved member namespaces contain exports, not their application routes.
 		var exports fleetnetv1alpha1.InternalServiceExportList
 		if err := reader.List(ctx, &exports, client.InNamespace(namespace.Name)); err != nil {

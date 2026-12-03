@@ -212,8 +212,13 @@ func (r *Reconciler) deleteServiceImport(ctx context.Context, serviceImport *fle
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	// add index to quickly query internalServiceExport list by service
 	extractFunc := func(o client.Object) []string {
-		name := o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName
-		return []string{name}
+		internalSvcExport := o.(*fleetnetv1alpha1.InternalServiceExport)
+		// Member clusters only export Services to their reserved namespaces in the hub cluster; leave
+		// InternalServiceExports created elsewhere out of the index so that they never take part in resolution.
+		if !objectmeta.IsMemberReservedNamespace(internalSvcExport.Namespace) {
+			return nil
+		}
+		return []string{internalSvcExport.Spec.ServiceReference.NamespacedName}
 	}
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, extractFunc); err != nil {
 		klog.ErrorS(err, "Failed to create index", "field", exportedServiceFieldNamespacedName)

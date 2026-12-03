@@ -12,8 +12,11 @@ import (
 	"strings"
 
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 )
 
 const (
@@ -90,6 +93,19 @@ var (
 	// Note: The tag name cannot have reserved characters '<,>,%,&,\\,?,/' or control characters.
 	AzureTrafficManagerProfileTagKey = strings.ReplaceAll(fleetNetworkingPrefix, "/", ".") + "trafficManagerProfile"
 )
+
+// IsMemberReservedNamespace returns whether a namespace is reserved by Fleet for a member cluster in the hub cluster.
+func IsMemberReservedNamespace(namespace string) bool {
+	return strings.HasPrefix(namespace, hubconfig.HubNamespacePrefix)
+}
+
+// MemberReservedNamespacePredicate returns a predicate that only admits objects in namespaces reserved by Fleet
+// for member clusters in the hub cluster.
+func MemberReservedNamespacePredicate() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return IsMemberReservedNamespace(o.GetNamespace())
+	})
+}
 
 // ExtractWeightFromServiceExport gets the weight from the serviceExport annotation and validates it.
 func ExtractWeightFromServiceExport(svcExport *fleetnetv1beta1.ServiceExport) (int64, error) {

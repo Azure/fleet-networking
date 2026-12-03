@@ -248,6 +248,50 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 		})
 	})
 
+	Context("Creating internalServiceExport outside member reserved namespaces", func() {
+		var internalServiceExport *fleetnetv1alpha1.InternalServiceExport
+		internalServiceExportKey := types.NamespacedName{Namespace: testNamespace, Name: testName}
+
+		BeforeEach(func() {
+			By("Waiting for leftover serviceImport (if any) to be deleted")
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, serviceImportKey, &fleetnetv1alpha1.ServiceImport{}))
+			}, timeout, interval).Should(BeTrue())
+
+			By("Creating internalServiceExport in a non-reserved namespace")
+			internalServiceExport = &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testName,
+					Namespace: testNamespace,
+				},
+				Spec: internalServiceExportSpec,
+			}
+			Expect(k8sClient.Create(ctx, internalServiceExport)).Should(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Deleting internalServiceExport")
+			Expect(k8sClient.Delete(ctx, internalServiceExport)).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, internalServiceExportKey, internalServiceExport))
+			}, timeout, interval).Should(BeTrue())
+		})
+
+		It("should not reconcile the internalServiceExport", func() {
+			Consistently(func() bool {
+				if !errors.IsNotFound(k8sClient.Get(ctx, serviceImportKey, &fleetnetv1alpha1.ServiceImport{})) {
+					return false
+				}
+
+				got := &fleetnetv1alpha1.InternalServiceExport{}
+				if err := k8sClient.Get(ctx, internalServiceExportKey, got); err != nil {
+					return false
+				}
+				return len(got.Finalizers) == 0 && cmp.Equal(got.Status, fleetnetv1alpha1.InternalServiceExportStatus{})
+			}, duration, interval).Should(BeTrue())
+		})
+	})
+
 	Context("Updating existing internalServiceExport", func() {
 		var serviceImport fleetnetv1alpha1.ServiceImport
 		var internalServiceExportA *fleetnetv1alpha1.InternalServiceExport

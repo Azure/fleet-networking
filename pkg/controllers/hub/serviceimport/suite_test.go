@@ -43,9 +43,9 @@ const (
 	testNamespace       = "my-ns"
 	testServiceName     = "my-svc"
 	testClusterID       = "member-cluster-a"
-	testMemberClusterA  = "member-cluster-a"
-	testMemberClusterB  = "member-cluster-b"
-	testMemberClusterAA = "member-cluster-aa"
+	testMemberClusterA  = "fleet-member-member-cluster-a"
+	testMemberClusterB  = "fleet-member-member-cluster-b"
+	testMemberClusterAA = "fleet-member-member-cluster-aa"
 )
 
 func TestAPIs(t *testing.T) {
