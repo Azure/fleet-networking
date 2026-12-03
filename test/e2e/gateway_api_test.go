@@ -8,6 +8,7 @@ Licensed under the MIT license.
 package e2e
 
 import (
+	"fmt"
 	"os"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,6 +22,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/annotations"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/test/e2e/framework"
 )
 
@@ -32,6 +34,9 @@ var _ = Describe("Gateway API contract", Ordered, func() {
 		backendNamespace string
 		gatewayClassName string
 		gatewayName      = "afd-gateway"
+		// Synthetic exports must live in reserved member namespaces, but not in ones owned by real member clusters:
+		// a member agent deletes InternalServiceExports in its namespace that have no matching ServiceExport.
+		syntheticClusterIDs []string
 	)
 
 	createWithCleanup := func(obj client.Object) {
@@ -84,6 +89,11 @@ var _ = Describe("Gateway API contract", Ordered, func() {
 		backendNamespace = framework.UniqueTestNamespace()
 		gatewayClassName = "afd-" + backendNamespace
 		createWithCleanup(framework.Namespace(backendNamespace))
+
+		syntheticClusterIDs = []string{backendNamespace + "-0", backendNamespace + "-1"}
+		for _, clusterID := range syntheticClusterIDs {
+			createWithCleanup(framework.Namespace(fmt.Sprintf(hubconfig.HubNamespaceNameFormat, clusterID)))
+		}
 	})
 
 	DescribeTable("Fleet ServiceImport backends", func(checkControllers bool) {
@@ -100,14 +110,16 @@ var _ = Describe("Gateway API contract", Ordered, func() {
 		createWithCleanup(gateway)
 
 		sameNamespaceExport := framework.InternalServiceExport(
-			testNamespace, "store-same-export", testNamespace, "store-same", memberClusterNames[0], 8080,
+			fmt.Sprintf(hubconfig.HubNamespaceNameFormat, syntheticClusterIDs[0]), "store-same-export",
+			testNamespace, "store-same", syntheticClusterIDs[0], 8080,
 		)
 		createExportWithCleanup(sameNamespaceExport)
 		sameNamespaceServiceImportKey := types.NamespacedName{Namespace: testNamespace, Name: "store-same"}
 		sameNamespaceServiceImport := waitForServiceImport(sameNamespaceServiceImportKey)
 
 		crossNamespaceExport := framework.InternalServiceExport(
-			backendNamespace, "store-cross-export", backendNamespace, "store-cross", memberClusterNames[1], 8080,
+			fmt.Sprintf(hubconfig.HubNamespaceNameFormat, syntheticClusterIDs[1]), "store-cross-export",
+			backendNamespace, "store-cross", syntheticClusterIDs[1], 8080,
 		)
 		createExportWithCleanup(crossNamespaceExport)
 		crossNamespaceServiceImportKey := types.NamespacedName{Namespace: backendNamespace, Name: "store-cross"}

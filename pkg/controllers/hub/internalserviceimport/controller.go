@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -206,6 +207,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 
 		reqs := make([]reconcile.Request, 0, len(internalSvcImportList.Items))
 		for _, internalSvcImport := range internalSvcImportList.Items {
+			if !objectmeta.IsMemberReservedNamespace(internalSvcImport.Namespace) {
+				continue
+			}
 			reqs = append(reqs, reconcile.Request{
 				NamespacedName: types.NamespacedName{
 					Namespace: internalSvcImport.Namespace,
@@ -216,8 +220,10 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		return reqs
 	})
 
+	// Member clusters only import Services via their reserved namespaces in the hub cluster; skip
+	// InternalServiceImports created elsewhere.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&fleetnetv1alpha1.InternalServiceImport{}).
+		For(&fleetnetv1alpha1.InternalServiceImport{}, builder.WithPredicates(objectmeta.MemberReservedNamespacePredicate())).
 		Watches(&fleetnetv1alpha1.ServiceImport{}, eventHandlers).
 		Complete(r)
 }

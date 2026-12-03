@@ -6,6 +6,8 @@ Licensed under the MIT license.
 package e2e
 
 import (
+	"fmt"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	. "github.com/onsi/ginkgo/v2"
@@ -18,6 +20,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/test/e2e/framework"
 )
 
@@ -27,7 +30,7 @@ import (
 var _ = Describe("Test Join/Leave workflow", Serial, Ordered, func() {
 	var (
 		memberClusterName      = memberClusterNames[0]
-		memberClusterNamespace = "fleet-member-" + memberClusterName
+		memberClusterNamespace = fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterName)
 		imcKey                 = types.NamespacedName{Namespace: memberClusterNamespace, Name: memberClusterName}
 		imc                    fleetv1beta1.InternalMemberCluster
 		memberCluster          *framework.Cluster
