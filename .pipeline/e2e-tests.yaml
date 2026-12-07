@@ -184,13 +184,7 @@ jobs:
               # Role assignments to the test principal follow the service connection that runs this job.
               E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
               export E2E_TEST_PRINCIPAL_ID
-              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
-                bash test/scripts/origin-tls-federation.sh preflight
-              fi
               make e2e-setup
-              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
-                bash test/scripts/origin-tls-federation.sh setup
-              fi
 
         - bash: |
             set -euo pipefail
@@ -213,7 +207,19 @@ jobs:
             visibleAzLogin: false
             keepAzSessionActive: true
             inlineScript: |
+              set +x
               set -euo pipefail
+              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+                umask 077
+                tls_dir="$(mktemp -d "${AGENT_TEMPDIRECTORY:?}/origin-tls.XXXXXXXX")"
+                trap 'rm -f -- "$tls_dir/cert.pfx" "$tls_dir/chain.pem" "$tls_dir/key.pem"; rmdir -- "$tls_dir"' EXIT
+                az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
+                  --name "$ORIGIN_AKV_CERT_NAME" --version "$ORIGIN_AKV_CERT_VERSION" \
+                  --query value -o tsv --only-show-errors | base64 --decode >"$tls_dir/cert.pfx"
+                openssl pkcs12 -in "$tls_dir/cert.pfx" -passin pass: -nokeys -out "$tls_dir/chain.pem"
+                openssl pkcs12 -in "$tls_dir/cert.pfx" -passin pass: -nocerts -nodes -out "$tls_dir/key.pem"
+                export ORIGIN_CERT_CHAIN_FILE="$tls_dir/chain.pem" ORIGIN_KEY_FILE="$tls_dir/key.pem"
+              fi
               if [[ "$ENABLE_TRAFFIC_MANAGER" == true || "$ENABLE_AZURE_FRONT_DOOR" == true ]]; then
                 sleep 5m
               fi
@@ -255,7 +261,4 @@ jobs:
               set -euo pipefail
               E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
               export E2E_TEST_PRINCIPAL_ID
-              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
-                bash test/scripts/origin-tls-federation.sh cleanup
-              fi
               make e2e-cleanup

@@ -150,15 +150,12 @@ func httpsCSIEnvironment() map[string]string {
 	}
 }
 
-func TestHTTPSProofRequiresCSIReferencesBeforeRunningCommands(t *testing.T) {
+func TestHTTPSProofRequiresReferencesBeforeRunningCommands(t *testing.T) {
 	type testCase struct{ name, key, value string }
-	tests := make([]testCase, 0, len(httpsCSIEnvironment())+2)
-	for key := range httpsCSIEnvironment() {
+	var tests []testCase
+	for _, key := range []string{"ORIGIN_TLS_NAMESPACE", "ORIGIN_TLS_HOSTNAME", "ORIGIN_AKV_NAME", "ORIGIN_AKV_CERT_NAME"} {
 		tests = append(tests, testCase{"missing " + key, key, ""})
 	}
-	tests = append(tests,
-		testCase{"reject runner key", "ORIGIN_KEY_FILE", "/tmp/key.pem"},
-		testCase{"reject runner chain", "ORIGIN_CERT_CHAIN_FILE", "/tmp/chain.pem"})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			afdTestEnvironment(t)
@@ -173,7 +170,7 @@ func TestHTTPSProofRequiresCSIReferencesBeforeRunningCommands(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			output, err := runAFDScript(t, "./run-e2e.sh")
 			if err == nil || !strings.Contains(output, "error:") || strings.Contains(output, "unexpected-go-command") {
-				t.Fatalf("invalid CSI inputs reached the runner: %v %s", err, output)
+				t.Fatalf("invalid inputs reached the runner: %v %s", err, output)
 			}
 		})
 	}

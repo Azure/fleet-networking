@@ -133,6 +133,65 @@ exit "$AFD_TEST_CERT_EXIT"
 	}
 }
 
+func TestHTTPSCertificateFilesAreRemoved(t *testing.T) {
+	var script string
+	for _, step := range certificatePipelineSteps(t) {
+		if step.DisplayName == "Run E2E tests" {
+			script = step.Inputs.InlineScript
+		}
+	}
+	if script == "" {
+		t.Fatal("E2E test step not found")
+	}
+	valid, _ := certificatePFXFixtures(t)
+	for _, mode := range []string{"success", "test-fails", "denied", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			afdTestEnvironment(t)
+			dir := t.TempDir()
+			source := filepath.Join(dir, "source")
+			data := valid
+			if mode == "invalid" {
+				data = "invalid"
+			}
+			if err := os.WriteFile(source, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("AGENT_TEMPDIRECTORY", dir)
+			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", "true")
+			t.Setenv("ENABLE_TRAFFIC_MANAGER", "false")
+			t.Setenv("ENABLE_AZURE_FRONT_DOOR", "false")
+			t.Setenv("ORIGIN_AKV_NAME", "unit-vault")
+			t.Setenv("ORIGIN_AKV_CERT_NAME", "unit-cert")
+			t.Setenv("ORIGIN_AKV_CERT_VERSION", "0123456789abcdef0123456789abcdef")
+			t.Setenv("TLS_TEST_MODE", mode)
+			t.Setenv("TLS_TEST_SOURCE", source)
+			writeAFDCommand(t, filepath.Join(dir, "az"), `#!/bin/bash
+set -euo pipefail
+[[ "$TLS_TEST_MODE" != denied ]] || exit 1
+cat "$TLS_TEST_SOURCE"
+`)
+			writeAFDCommand(t, filepath.Join(dir, "make"), `#!/bin/bash
+set -euo pipefail
+[[ -s "$ORIGIN_CERT_CHAIN_FILE" && -s "$ORIGIN_KEY_FILE" ]]
+[[ "$(stat -c %a "$ORIGIN_KEY_FILE")" == 600 ]]
+[[ "$TLS_TEST_MODE" != test-fails ]]
+`)
+			output, err := runAFDScript(t, "-c", script)
+			if (err != nil) != (mode != "success") {
+				t.Fatalf("unexpected result: %v %s", err, output)
+			}
+			matches, err := filepath.Glob(filepath.Join(dir, "origin-tls.*"))
+			if err != nil || len(matches) != 0 {
+				t.Fatalf("temporary key files remain: %v %v", matches, err)
+			}
+			if strings.Contains(output, "PRIVATE KEY") || strings.Contains(output, valid) {
+				t.Fatal("private key material appeared in output")
+			}
+		})
+	}
+}
+
 func certificatePFXFixtures(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()

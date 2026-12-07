@@ -22,10 +22,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,10 +52,10 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		Expect(os.Getenv("ENABLE_ORIGIN_TLS")).To(Equal("true"))
 		Expect(os.Getenv("ENABLE_AZURE_FRONT_DOOR")).To(Equal("true"))
 		Expect(retainedAFDSetup).To(BeFalse(), "TLS proof does not support retained resources or secret fixtures")
-		fixture, err := tlsfixture.FromEnv(os.Getenv)
-		Expect(err).NotTo(HaveOccurred(), "AKV CSI fixture inputs must be explicitly configured")
+		fixture, err := tlsfixture.SecretFromEnv(os.Getenv)
+		Expect(err).NotTo(HaveOccurred(), "TLS fixture inputs must be explicitly configured")
 		hostname := fixture.Hostname
-		preflightPrivateHTTPSCSI(ctx, fixture.Namespace)
+		preflightPrivateHTTPSNamespace(ctx, fixture.Namespace)
 		waitPrivateHTTPController(ctx)
 		credential, err := azidentity.NewDefaultAzureCredential(nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -216,28 +214,15 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 	}, SpecTimeout(privateHTTPSpecTimeout))
 })
 
-func preflightPrivateHTTPSCSI(ctx context.Context, namespace string) {
+func preflightPrivateHTTPSNamespace(ctx context.Context, namespace string) {
 	GinkgoHelper()
 	for _, cluster := range fleet.Clusters() {
 		err := cluster.Client().Get(ctx, client.ObjectKey{Name: namespace}, &corev1.Namespace{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "HTTPS proof refuses an existing namespace or an unverifiable namespace inventory")
 	}
-	for _, member := range memberClusters {
-		var driver storagev1.CSIDriver
-		Expect(member.Client().Get(ctx, client.ObjectKey{Name: tlsfixture.CSIDriver}, &driver)).To(Succeed(), "Install Secrets Store CSI and the Azure provider before running the proof")
-		tokenRequest := false
-		for _, request := range driver.Spec.TokenRequests {
-			tokenRequest = tokenRequest || request.Audience == tlsfixture.WorkloadIdentityAudience
-		}
-		Expect(tokenRequest).To(BeTrue(), "CSI must request tokens for the preauthorized member ServiceAccount")
-		providers := &unstructured.UnstructuredList{}
-		providers.SetAPIVersion(tlsfixture.CSIGroupVersion)
-		providers.SetKind("SecretProviderClassList")
-		Expect(member.Client().List(ctx, providers, client.InNamespace(namespace), client.Limit(1))).To(Succeed(), "Install the SecretProviderClass CRD before running the proof")
-	}
 }
 
-func createPrivateHTTPSWorkload(ctx context.Context, fixture tlsfixture.Config) corev1.Service {
+func createPrivateHTTPSWorkload(ctx context.Context, fixture tlsfixture.SecretConfig) corev1.Service {
 	GinkgoHelper()
 	workload := framework.NewWorkloadManager(fleet)
 	service := workload.Service()
@@ -258,10 +243,9 @@ func createPrivateHTTPSWorkload(ctx context.Context, fixture tlsfixture.Config) 
 		}, NodeTimeout(privateHTTPCleanupNodeTimeout))
 	}
 	for _, member := range memberClusters {
-		account, provider, err := fixture.Resources()
+		secret, err := fixture.Secret()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(member.Client().Create(ctx, account)).To(Succeed())
-		Expect(member.Client().Create(ctx, provider)).To(Succeed())
+		Expect(member.Client().Create(ctx, secret)).To(Succeed())
 		config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: "https-server"}, Data: map[string]string{"server.py": privateHTTPSServer}}
 		Expect(member.Client().Create(ctx, config)).To(Succeed())
 		deployment := workload.Deployment(member.Name()).DeepCopy()

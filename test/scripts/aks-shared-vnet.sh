@@ -5,11 +5,6 @@ set -o pipefail
 set -x
 source "$(dirname "${BASH_SOURCE[0]}")/e2e-config.sh"
 
-origin_tls_flags=()
-if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
-  origin_tls_flags=(--enable-oidc-issuer --enable-workload-identity --enable-addons azure-keyvault-secrets-provider)
-fi
-
 # shared-vnet creates two member clusters from subnets within one vnet.
 
 # Member cluster setup steps:
@@ -55,7 +50,7 @@ if [ "$ENABLE_TRAFFIC_MANAGER" == "false" ]; then
     --enable-azure-rbac \
     --network-plugin azure \
     --vnet-subnet-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Network/virtualNetworks/$VNET/subnets/$MEMBER_1_SUBNET" \
-    --no-wait "${E2E_RESOURCE_TAGS[@]}" "${origin_tls_flags[@]}"
+    --no-wait "${E2E_RESOURCE_TAGS[@]}"
 else
   az aks create \
      --location $MEMBER_1_LOCATION \
@@ -69,7 +64,7 @@ else
      --network-plugin azure \
      --vnet-subnet-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Network/virtualNetworks/$VNET/subnets/$MEMBER_1_SUBNET" \
      --enable-managed-identity --assign-identity ${MEMBER_CLUSTER_1_AKS_IDENTITY_ID} --assign-kubelet-identity ${MEMBER_CLUSTER_1_AKS_KUBELET_IDENTITY_ID} \
-     --no-wait "${E2E_RESOURCE_TAGS[@]}" "${origin_tls_flags[@]}"
+     --no-wait "${E2E_RESOURCE_TAGS[@]}"
 fi
 
 # Create aks member cluster2, specifying amd64 VM size to ensure linux/amd64 docker images can be consumed.
@@ -85,7 +80,7 @@ if [ "$ENABLE_TRAFFIC_MANAGER" == "false" ]; then
     --enable-azure-rbac \
     --network-plugin azure \
     --vnet-subnet-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Network/virtualNetworks/$VNET/subnets/$MEMBER_2_SUBNET" \
-    --no-wait "${E2E_RESOURCE_TAGS[@]}" "${origin_tls_flags[@]}"
+    --no-wait "${E2E_RESOURCE_TAGS[@]}"
 else
   az aks create \
       --location $MEMBER_2_LOCATION \
@@ -99,5 +94,5 @@ else
       --network-plugin azure \
       --vnet-subnet-id "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Network/virtualNetworks/$VNET/subnets/$MEMBER_2_SUBNET" \
       --enable-managed-identity --assign-identity ${MEMBER_CLUSTER_2_AKS_IDENTITY_ID} --assign-kubelet-identity ${MEMBER_CLUSTER_2_AKS_KUBELET_IDENTITY_ID} \
-      --no-wait "${E2E_RESOURCE_TAGS[@]}" "${origin_tls_flags[@]}"
+      --no-wait "${E2E_RESOURCE_TAGS[@]}"
 fi

@@ -67,6 +67,15 @@ class CertificateTests(unittest.TestCase):
         with mock.patch("socket.socket", side_effect=AssertionError("network access")):
             self.assertIsInstance(self.validate("valid"), ssl.SSLContext)
 
+    def test_separate_secret_certificate_and_key(self):
+        chain = self.directory / "chain.pem"
+        chain.write_bytes((self.directory / "valid.pem").read_bytes()
+                          + (self.directory / "intermediate.pem").read_bytes())
+        client = ssl.create_default_context(cafile=str(self.directory / "ca.pem"))
+        context = validated_context(chain, "origin.example.com", client,
+                                    keyfile=self.directory / "valid.key")
+        self.assertIsInstance(context, ssl.SSLContext)
+
     def test_wrong_name(self):
         with self.assertRaises(ssl.SSLCertVerificationError):
             self.validate("valid", hostname="other.example.com")

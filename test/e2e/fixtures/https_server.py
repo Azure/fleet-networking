@@ -34,12 +34,12 @@ def observe_sni(connection, name, _context):
     connection.fleet_sni = name or ""
 
 
-def validated_context(bundle, hostname, client_context=None):
+def validated_context(bundle, hostname, client_context=None, keyfile=None):
     if os.stat(bundle).st_size > 1024 * 1024:
-        raise ValueError("CSI certificate bundle exceeds 1 MiB")
+        raise ValueError("certificate chain exceeds 1 MiB")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(bundle, password=lambda: "")
+    context.load_cert_chain(bundle, keyfile=keyfile, password=lambda: "")
     client_context = client_context or ssl.create_default_context()
     client_context.hostname_checks_common_name = False
     server_in, server_out, client_in, client_out = (ssl.MemoryBIO() for _ in range(4))
@@ -68,7 +68,7 @@ def validated_context(bundle, hostname, client_context=None):
 
 
 def main():
-    context = validated_context("/tls/serving.pem", os.environ["ORIGIN_TLS_HOSTNAME"])
+    context = validated_context("/tls/tls.crt", os.environ["ORIGIN_TLS_HOSTNAME"], keyfile="/tls/tls.key")
     context.set_servername_callback(observe_sni)
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8443), Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True)

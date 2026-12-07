@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-func TestHTTPSPipelineParametersAndFederationOrdering(t *testing.T) {
+func TestHTTPSPipelineParametersAndSecretDelivery(t *testing.T) {
 	var pipeline struct {
 		Parameters []struct {
 			Name    string
@@ -61,18 +61,13 @@ func TestHTTPSPipelineParametersAndFederationOrdering(t *testing.T) {
 		switch step.DisplayName {
 		case "Set up E2E environment":
 			script := step.Inputs.InlineScript
-			preflight, setup, federation := strings.Index(script, "origin-tls-federation.sh preflight"),
-				strings.Index(script, "make e2e-setup"), strings.Index(script, "origin-tls-federation.sh setup")
-			if preflight < 0 || setup <= preflight || federation <= setup ||
-				strings.Count(script, `if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]`) != 2 {
-				t.Fatal("identity preflight must precede provisioning and gated federation must follow it")
+			if strings.Contains(script, "origin-tls-federation.sh") || !strings.Contains(script, "make e2e-setup") {
+				t.Fatal("setup must not provision federation")
 			}
 		case "Clean up this run's resources":
 			script := step.Inputs.InlineScript
-			if step.Condition != "always()" || !strings.Contains(script,
-				"origin-tls-federation.sh cleanup\nfi\nmake e2e-cleanup") ||
-				!strings.Contains(script, `if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]`) {
-				t.Fatal("always-run cleanup must remove verified federation before AKS deletion")
+			if step.Condition != "always()" || strings.Contains(script, "origin-tls-federation.sh") || !strings.Contains(script, "make e2e-cleanup") {
+				t.Fatal("always-run cleanup must not require federation")
 			}
 		}
 	}
@@ -102,12 +97,8 @@ bash ./aks-shared-vnet.sh`)
 			}
 			calls := readAFDFile(t, log)
 			for _, flag := range []string{"--enable-oidc-issuer", "--enable-workload-identity", "--enable-addons azure-keyvault-secrets-provider"} {
-				want := 0
-				if proof == enabled {
-					want = 2
-				}
-				if strings.Count(calls, flag) != want {
-					t.Fatalf("member CSI flags (%s): %s", flag, calls)
+				if strings.Contains(calls, flag) {
+					t.Fatalf("unnecessary member CSI flags (%s): %s", flag, calls)
 				}
 			}
 			if strings.Contains(calls, "-hub") {
@@ -115,105 +106,6 @@ bash ./aks-shared-vnet.sh`)
 			}
 		})
 	}
-}
-
-func TestHTTPSFederationLifecycle(t *testing.T) {
-	log, state := installOriginFederationStub(t)
-	if err := os.WriteFile(state, []byte(`[{"name":"unrelated-shared-credential"}]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range []string{"preflight", "setup", "setup", "cleanup", "cleanup"} {
-		output, err := runAFDScript(t, "./origin-tls-federation.sh", action)
-		if err != nil {
-			t.Fatalf("%s: %v %s", action, err, output)
-		}
-	}
-	calls := readAFDFile(t, log)
-	if strings.Count(calls, "federated-credential create ") != 2 || strings.Count(calls, "federated-credential delete ") != 2 {
-		t.Fatalf("federation must be idempotent and manage only two run credentials: %s", calls)
-	}
-	var remaining []struct{ Name string }
-	if err := json.Unmarshal([]byte(readAFDFile(t, state)), &remaining); err != nil ||
-		len(remaining) != 1 || remaining[0].Name != "unrelated-shared-credential" {
-		t.Fatalf("run credentials remain or unrelated credentials were changed: %+v %v", remaining, err)
-	}
-}
-
-func TestHTTPSExternalIdentityFederation(t *testing.T) {
-	for _, mode := range []string{"ID and name", "ID only", "case-insensitive ID"} {
-		t.Run(mode, func(t *testing.T) {
-			log, state := installOriginFederationStub(t)
-			useExternalOriginIdentity(t)
-			if mode == "ID only" {
-				t.Setenv("ORIGIN_AKV_IDENTITY_NAME", "")
-			} else if mode == "case-insensitive ID" {
-				t.Setenv("ORIGIN_AKV_IDENTITY_RESOURCE_ID", strings.ToUpper(os.Getenv("ORIGIN_AKV_IDENTITY_RESOURCE_ID")))
-			}
-			for _, action := range []string{"preflight", "setup", "setup", "cleanup", "cleanup"} {
-				if output, err := runAFDScript(t, "./origin-tls-federation.sh", action); err != nil {
-					t.Fatalf("%s with %s: %v %s", action, mode, err, output)
-				}
-			}
-			calls := readAFDFile(t, log)
-			if strings.Count(calls, "federated-credential create ") != 2 ||
-				strings.Count(calls, "federated-credential delete ") != 2 ||
-				strings.TrimSpace(readAFDFile(t, state)) != "[]" {
-				t.Fatalf("external federation was not idempotent or cleanup left credentials: %s", calls)
-			}
-		})
-	}
-}
-
-func TestHTTPSIdentityResourceIDRejectsInvalidOrConflictingInput(t *testing.T) {
-	const prefix = "/subscriptions/55555555-5555-5555-5555-555555555555/resourceGroups/fixture-identities/providers/"
-	for _, id := range []string{
-		"not-an-arm-id",
-		"/subscriptions/not-a-uuid/resourceGroups/fixture-identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity",
-		prefix + "Microsoft.KeyVault/vaults/shared-origin-identity",
-		prefix + "Microsoft.ManagedIdentity/userAssignedIdentities/other-identity",
-		prefix + "Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity/federatedIdentityCredentials/child",
-		prefix + "Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity/",
-		prefix + "Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity\n",
-	} {
-		t.Run(id, func(t *testing.T) {
-			log, _ := installOriginFederationStub(t)
-			t.Setenv("ORIGIN_AKV_IDENTITY_RESOURCE_ID", id)
-			if output, err := runAFDScript(t, "./origin-tls-federation.sh", "preflight"); err == nil {
-				t.Fatalf("invalid identity ID accepted: %s", output)
-			}
-			if _, err := os.Stat(log); !os.IsNotExist(err) {
-				t.Fatalf("invalid identity reference reached Azure: %v", err)
-			}
-		})
-	}
-}
-
-func TestHTTPSExternalIdentityFailsClosed(t *testing.T) {
-	for _, fault := range []string{"identity-read", "identity-scope", "identity-client", "identity-tenant", "member-scope", "member-run", "credential-scope"} {
-		t.Run(fault, func(t *testing.T) {
-			log, state := installOriginFederationStub(t)
-			useExternalOriginIdentity(t)
-			if output, err := runAFDScript(t, "./origin-tls-federation.sh", "setup"); err != nil {
-				t.Fatalf("prepare external federation: %v %s", err, output)
-			}
-			before := readAFDFile(t, state)
-			t.Setenv("TLS_TEST_FAULT", fault)
-			if output, err := runAFDScript(t, "./origin-tls-federation.sh", "cleanup"); err == nil {
-				t.Fatalf("external cleanup accepted %s: %s", fault, output)
-			}
-			if readAFDFile(t, state) != before || strings.Contains(readAFDFile(t, log), "federated-credential delete ") {
-				t.Fatal("external cleanup submitted an unverified credential for deletion")
-			}
-		})
-	}
-}
-
-func useExternalOriginIdentity(t *testing.T) {
-	t.Helper()
-	t.Setenv("TLS_TEST_IDENTITY_SUBSCRIPTION", "55555555-5555-5555-5555-555555555555")
-	t.Setenv("TLS_TEST_IDENTITY_GROUP", "fixture-identities")
-	t.Setenv("ORIGIN_AKV_IDENTITY_RESOURCE_ID", "/subscriptions/"+os.Getenv("TLS_TEST_IDENTITY_SUBSCRIPTION")+
-		"/resourceGroups/"+os.Getenv("TLS_TEST_IDENTITY_GROUP")+"/providers/Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity")
 }
 
 func TestHTTPSProfileCleanupNamespaceAndHubOwnership(t *testing.T) {
@@ -325,162 +217,3 @@ if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then tls_namespace="$ORIGIN_
 		})
 	}
 }
-
-func TestHTTPSFederationFailsClosed(t *testing.T) {
-	for _, tt := range []struct {
-		fault, action string
-	}{
-		{"identity-scope", "preflight"}, {"identity-client", "preflight"}, {"identity-tenant", "preflight"},
-		{"identity-run-owned", "preflight"}, {"identity-read", "preflight"}, {"inventory-read", "setup"},
-		{"inventory-invalid", "setup"}, {"member-run", "setup"}, {"member-scope", "setup"},
-		{"issuer", "setup"}, {"create", "setup"}, {"create-unobserved", "setup"},
-	} {
-		t.Run(tt.fault, func(t *testing.T) {
-			log, state := installOriginFederationStub(t)
-			t.Setenv("TLS_TEST_FAULT", tt.fault)
-			output, err := runAFDScript(t, "./origin-tls-federation.sh", tt.action)
-			if err == nil {
-				t.Fatalf("unverified prerequisites were accepted: %s", output)
-			}
-			if strings.TrimSpace(readAFDFile(t, state)) != "[]" || strings.Contains(readAFDFile(t, log), "federated-credential delete ") {
-				t.Fatal("failed verification changed existing credentials")
-			}
-		})
-	}
-}
-
-func TestHTTPSFederationRejectsForeignCredentialsAndFailedDeletion(t *testing.T) {
-	for _, fault := range []string{"credential-issuer", "credential-subject", "credential-audience", "credential-scope", "member-run", "inventory-read", "delete", "delete-unobserved"} {
-		t.Run(fault, func(t *testing.T) {
-			log, state := installOriginFederationStub(t)
-			if output, err := runAFDScript(t, "./origin-tls-federation.sh", "setup"); err != nil {
-				t.Fatalf("prepare matching fixture: %v %s", err, output)
-			}
-			before := readAFDFile(t, state)
-			t.Setenv("TLS_TEST_FAULT", fault)
-			if output, err := runAFDScript(t, "./origin-tls-federation.sh", "cleanup"); err == nil {
-				t.Fatalf("cleanup accepted %s: %s", fault, output)
-			}
-			if readAFDFile(t, state) != before {
-				t.Fatal("unverified cleanup changed credentials")
-			}
-			if !strings.HasPrefix(fault, "delete") && strings.Contains(readAFDFile(t, log), "federated-credential delete ") {
-				t.Fatal("unverified credential was submitted for deletion")
-			}
-		})
-	}
-}
-
-func installOriginFederationStub(t *testing.T) (string, string) {
-	t.Helper()
-	afdTestEnvironment(t)
-	t.Setenv("ENABLE_AZURE_FRONT_DOOR", enabled)
-	t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", enabled)
-	for key, value := range httpsCSIEnvironment() {
-		t.Setenv(key, value)
-	}
-	t.Setenv("ORIGIN_AKV_IDENTITY_NAME", "shared-origin-identity")
-	t.Setenv("TLS_TEST_FAULT", "")
-	t.Setenv("TLS_TEST_IDENTITY_SUBSCRIPTION", "test-subscription")
-	t.Setenv("TLS_TEST_IDENTITY_GROUP", "test-rg")
-	dir := t.TempDir()
-	log, state := filepath.Join(dir, "calls"), filepath.Join(dir, "credentials")
-	if err := os.WriteFile(state, []byte("[]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TLS_TEST_CALLS", log)
-	t.Setenv("TLS_TEST_STATE", state)
-	t.Setenv("TLS_TEST_PREFIX", strings.TrimSuffix(afdCluster("hub"), "-hub"))
-	writeAFDCommand(t, filepath.Join(dir, "az"), originFederationAzureStub)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return log, state
-}
-
-const originFederationAzureStub = `#!/bin/bash
-set -euo pipefail
-printf '%s\n' "$*" >>"$TLS_TEST_CALLS"
-operation="$1 $2"; shift 2
-if [[ "$operation" == "identity federated-credential" ]]; then
-  operation="$operation $1"; shift
-fi
-name=""; issuer=""; subject=""; audience=""; subscription=""; group=""
-while (($#)); do
-  case "$1" in
-    --subscription) subscription="$2"; shift 2 ;;
-    --resource-group) group="$2"; shift 2 ;;
-    --identity-name) [[ "$2" == shared-origin-identity ]]; shift 2 ;;
-    --name) name="$2"; shift 2 ;;
-    --issuer) issuer="$2"; shift 2 ;;
-    --subject) subject="$2"; shift 2 ;;
-    --audiences) audience="$2"; shift 2 ;;
-    -o) [[ "$2" == json ]]; shift 2 ;;
-    *) echo "unexpected argument $1" >&2; exit 1 ;;
-  esac
-done
-scope="/subscriptions/test-subscription/resourceGroups/test-rg/providers"
-identity="/subscriptions/$TLS_TEST_IDENTITY_SUBSCRIPTION/resourceGroups/$TLS_TEST_IDENTITY_GROUP/providers/Microsoft.ManagedIdentity/userAssignedIdentities/shared-origin-identity"
-case "$operation" in
-  identity*)
-    [[ "$subscription" == "$TLS_TEST_IDENTITY_SUBSCRIPTION" && "$group" == "$TLS_TEST_IDENTITY_GROUP" ]] ;;
-  "aks show")
-    [[ "$subscription" == test-subscription && "$group" == test-rg ]] ;;
-  *) echo "unexpected Azure operation $operation" >&2; exit 1 ;;
-esac
-fault="$TLS_TEST_FAULT"
-case "$operation" in
-  "identity show")
-    [[ "$name" == shared-origin-identity && "$fault" != identity-read ]]
-    filter='.'
-    case "$fault" in
-      identity-scope) filter='.id = "/foreign/identity"' ;;
-      identity-client) filter='.clientId = "foreign"' ;;
-      identity-tenant) filter='.tenantId = "foreign"' ;;
-      identity-run-owned) filter='.tags["fleet-e2e-run"] = "foreign"' ;;
-    esac
-    jq -n --arg id "$identity" --arg name "$name" --arg client "$ORIGIN_AKV_CLIENT_ID" --arg tenant "$ORIGIN_AKV_TENANT_ID" \
-      '{id:$id,name:$name,clientId:$client,tenantId:$tenant}' | jq "$filter"
-    ;;
-  "aks show")
-    [[ "$name" == "$TLS_TEST_PREFIX-member1" || "$name" == "$TLS_TEST_PREFIX-member2" ]]
-    filter='.'
-    case "$fault" in
-      member-run) filter='.tags["fleet-e2e-run"] = "foreign"' ;;
-      member-scope) filter='.id = "/foreign/cluster"' ;;
-      issuer) filter='.oidcIssuerProfile.issuerUrl = "http://untrusted/"' ;;
-    esac
-    jq -n --arg id "$scope/Microsoft.ContainerService/managedClusters/$name" --arg issuer "https://issuer.example/$name/" \
-      '{id:$id,tags:{source:"fleet-networking","fleet-e2e-run":"unit-afd-1"},oidcIssuerProfile:{enabled:true,issuerUrl:$issuer}}' | jq "$filter"
-    ;;
-  "identity federated-credential list")
-    [[ "$fault" != inventory-read ]]
-    filter='.'
-    case "$fault" in
-      inventory-invalid) filter='{}' ;;
-      credential-issuer) filter='map(.issuer = "https://foreign/")' ;;
-      credential-subject) filter='map(.subject = "foreign")' ;;
-      credential-audience) filter='map(.audiences = ["foreign"])' ;;
-      credential-scope) filter='map(.id = "/foreign/credential")' ;;
-    esac
-    jq "$filter" "$TLS_TEST_STATE"
-    ;;
-  "identity federated-credential create")
-    [[ "$fault" != create ]]
-    [[ "$name" == "$TLS_TEST_PREFIX-origin-member1" || "$name" == "$TLS_TEST_PREFIX-origin-member2" ]]
-    [[ "$subject" == system:serviceaccount:https-proof-script:origin-serving ]]
-    [[ "$audience" == api://AzureADTokenExchange ]]
-    if [[ "$fault" != create-unobserved ]]; then
-      jq --arg id "$identity/federatedIdentityCredentials/$name" --arg name "$name" --arg issuer "$issuer" --arg subject "$subject" --arg audience "$audience" \
-        '. + [{id:$id,name:$name,issuer:$issuer,subject:$subject,audiences:[$audience]}]' "$TLS_TEST_STATE" >"$TLS_TEST_STATE.next"
-      mv "$TLS_TEST_STATE.next" "$TLS_TEST_STATE"
-    fi
-    ;;
-  "identity federated-credential delete")
-    [[ "$fault" != delete ]]
-    [[ "$name" == "$TLS_TEST_PREFIX-origin-member1" || "$name" == "$TLS_TEST_PREFIX-origin-member2" ]]
-    if [[ "$fault" == delete-unobserved ]]; then exit 0; fi
-    jq --arg name "$name" 'map(select(.name != $name))' "$TLS_TEST_STATE" >"$TLS_TEST_STATE.next"
-    mv "$TLS_TEST_STATE.next" "$TLS_TEST_STATE"
-    ;;
-  *) echo "unexpected Azure mutation/read $operation" >&2; exit 1 ;;
-esac
-`

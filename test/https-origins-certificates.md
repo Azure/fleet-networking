@@ -26,7 +26,7 @@ install script upgrades the internal hub CRD first, installs the pinned
 experimental policy CRD and grants members scoped hub-schema reads before
 enabling TLS in the existing managers. It grants no AKV/Secret access to them.
 
-Supply these environment variables; **all values are identifiers, not secrets**:
+Supply these environment variables; their values are identifiers or paths, not secrets:
 
 | Variable | Required value |
 |---|---|
@@ -34,67 +34,26 @@ Supply these environment variables; **all values are identifiers, not secrets**:
 | `ORIGIN_TLS_NAMESPACE` | Fresh, preauthorized `https-proof-*` namespace, absent from hub and both members |
 | `ORIGIN_AKV_NAME` | Existing Azure Key Vault name, not its URL |
 | `ORIGIN_AKV_CERT_NAME` | Certificate's backing-secret name containing the exportable private key and full chain |
-| `ORIGIN_AKV_TENANT_ID` | Entra tenant UUID containing the vault/identity |
-| `ORIGIN_AKV_CLIENT_ID` | Workload Identity application or user-assigned managed identity client UUID, not a credential |
-| `ORIGIN_AKV_CERT_VERSION` | Optional 32-hex-digit **backing-secret** version; empty means latest |
+| `ORIGIN_AKV_CERT_VERSION` | Pinned 32-hex-digit **backing-secret** version in Azure Pipelines |
+| `ORIGIN_CERT_CHAIN_FILE` | Protected local PEM certificate-chain path for the test runner |
+| `ORIGIN_KEY_FILE` | Protected local PEM private-key path for the test runner |
 
-`ORIGIN_CERT_CHAIN_FILE` and `ORIGIN_KEY_FILE` are no longer supported and are
-rejected. No PEM, PFX password, client secret or token belongs in environment
-variables, command arguments, logs or the checkout. The Go E2E runner neither reads
-private-key files nor downloads AKV secret contents. Separately, Azure Pipelines
-AFD jobs perform a streaming AKV/PKCS12 private-key preflight under the existing
-service connection before setup, without saving or printing private material.
-This intentionally checks CI-agent access; it does not authorize or prove member
-CSI access. See the [CI preflight](README.md#afd-certificate-access-preflight-in-azure-pipelines).
-
-The opt-in shared-VNet setup enables the CSI driver, Azure provider, OIDC issuer
-and Workload Identity in **each member**, not the hub. When using pre-existing
-clusters, the approved platform owner must prepare those prerequisites.
-The platform/certificate owner must arrange AKV network access
-and least-privilege secret-read permissions for the chosen identity (for
-example, appropriately scoped Key Vault Secrets User with Azure RBAC, or
-secret `get` under access policies). No certificate/key write access is needed.
-For manual/local runs, preconfigure one federated credential per member issuer, with audience
-`api://AzureADTokenExchange` and exact subject:
-
-```text
-system:serviceaccount:<ORIGIN_TLS_NAMESPACE>:origin-serving
-```
-
-The existing Azure Pipeline can instead manage these two run-scoped credentials
-on an already authorized managed identity. Set `afdOnly=true` and
-`enableOriginTLS=true`, and configure the additional non-secret variables
-in the [pipeline instructions](README.md#afd-https-in-the-existing-azure-pipeline).
-CI chooses the fresh namespace, verifies identity scope before setup and checks
-exact issuer/subject/audience ownership before credential cleanup. It never
-grants AKV access or creates/deletes the shared identity.
-Use `ORIGIN_AKV_IDENTITY_RESOURCE_ID` for an identity in another subscription or
-resource group. The optional name must match if supplied; name-only input
-retains the original same-test-group behavior. Identity/federation access uses
-that explicit identity scope, while AKS discovery and test-resource cleanup
-stay in the test scope. The service connection needs identity-read and scoped
-federation permissions there; no cross-subscription role grants are added.
-
-The namespace may be authorized before it exists. The Go fixture refuses existing
-namespaces, creates the ServiceAccount/SPC itself in each member, and never
-creates identities, role assignments, federated credentials, vaults or
-certificates. Changing the namespace requires matching federation first.
-It checks the CSI driver token-request audience and SPC CRD before creation;
-a missing provider, failed mount, AKV denial or certificate failure is a failed
-proof, never an identity/protocol/trust fallback. See the
-[CSI Workload Identity prerequisites](https://azure.github.io/secrets-store-csi-driver-provider-azure/docs/configurations/identity-access-modes/workload-identity-mode/).
-CSI requests ServiceAccount tokens natively; no application token injection or
-Workload Identity pod label/ServiceAccount annotation is needed for CSI alone.
+No PEM, PFX password, client secret or token belongs in environment variables,
+command arguments, logs or the checkout. Azure Pipelines downloads the pinned
+PFX using the service connection, extracts the files into a private temporary
+directory, and removes them on test-step exit. Local runners must supply and
+securely remove their own files. The Go fixture refuses existing namespaces and
+creates a Kubernetes TLS secret in each member. The member API servers and
+etcd therefore store the private key; use approved disposable clusters and
+restrict secret access. The fixture creates no identity or federation.
 
 Run `bash test/scripts/run-e2e.sh` only in the explicitly approved environment.
 It selects the HTTPS label rather than relabelling or replacing the HTTP proof.
 The workload has only an HTTPS listener and internal LB/PLS Service. Certificate
-bytes are mounted read-only as `/tls/serving.pem` in member application pods,
-using `objectType: secret`, `objectFormat: pem`, alias `serving.pem` and file
-mode `0400`. This fixture's Python process runs as root; a non-root application
-needs deliberately configured file ownership/access. There is no `secretObjects`
-sync and no serving TLS Secret in any cluster. The hub receives no AKV identity
-or CSI resource. The fixture never renders private material or changes/deletes
+bytes are mounted read-only as `/tls/tls.crt` and `/tls/tls.key` in member
+application pods with file mode `0400`. This fixture's Python process runs as
+root; a non-root application needs configured file access. The hub receives no
+serving secret. The fixture never renders private material or changes/deletes
 the AKV certificate. Retention mode is rejected; cleanup removes only the
 namespaces created by this run and the owned Gateway/profile.
 
@@ -113,7 +72,7 @@ unit-test data, never positive live fixtures.
 | Client-facing hostname/certificate | Platform operator supplies the observed generated AFD HTTPS URL. Azure provides/renews its edge certificate; do not request an origin certificate for an `azurefd.net` name. |
 | Origin SNI hostname | Test/DNS owner reserves a precise DNS name under an approved, controlled domain. `store-origin.example.com` is documentation only, not a name you can enroll. |
 | Member 1 serving certificate/key | Approved certificate owner supplies a publicly trusted server certificate with that DNS SAN and its matching application-usable private key. |
-| Member 2 serving certificate/key | This disposable fixture uses one approved AKV reference/identity with federation for each member issuer. Production applications should prefer separate member keys/identities for the same DNS identity. |
+| Member 2 serving certificate/key | This disposable fixture uses the same approved key in both members. Production applications should prefer separate member keys/identities for the same DNS identity. |
 | Renewal and negative fixtures | Certificate/test owners plan permitted issuance, reload, rotation and isolated failure cases before the run. |
 
 Keep the public repository free of real tenant/subscription/service identifiers,
@@ -197,15 +156,12 @@ no private key; sending a CSR to the approved issuer does not mean sending
 the private key. A non-integrated issuer does not provide automatic renewal
 merely because the certificate is stored in Key Vault.
 
-If policy permits export for this disposable fixture, authorize the member
-Workload Identity to read the certificate's **backing secret**, not just the
+If policy permits export for this disposable fixture, authorize the pipeline
+identity to read the certificate's **backing secret**, not just the
 public certificate. [Key Vault certificate export](https://learn.microsoft.com/azure/key-vault/certificates/how-to-export-certificate)
-requires an exportable key and authorized secret access. The Azure CSI provider
-retrieves and mounts the application-usable PEM private key and complete chain
-inside each member; the E2E runner does not retrieve or convert it.
-`objectType: cert` and `objectType: key` provide public components, not a usable
-serving key pair. See [certificate components](https://azure.github.io/secrets-store-csi-driver-provider-azure/docs/configurations/getting-certs-and-keys/).
-Non-exportable/HSM-backed keys cannot be made exportable by CSI. If export is
+requires an exportable key and authorized secret access. The runner retrieves
+and converts the PFX for Kubernetes TLS secrets in both members.
+Non-exportable/HSM-backed keys cannot be used this way. If export is
 prohibited, mark this fixture blocked rather than weakening key policy or
 giving Fleet controllers Key Vault/private-key access.
 
@@ -213,9 +169,9 @@ giving Fleet controllers Key Vault/private-key access.
 
 Before the run, the certificate owner verifies issuance, DNS SAN, server usage,
 expiry and full chain against AFD's current allowed roots through the approved
-certificate-management process. Do not export the key into the runner to do so.
+certificate-management process.
 
-After CSI mounting, but **before binding its serving listener**, the Python
+After secret mounting, but **before binding its serving listener**, the Python
 application loads the bundle and performs an in-memory server/client TLS
 handshake using its system trust store, hostname verification with SAN rather
 than CN fallback, and server-authentication checks. This verifies the actual
@@ -226,15 +182,14 @@ usage prevents startup. There is no production custom-trust/verification bypass.
 Pod-local trust is still a preflight, not proof of AFD trust; the real AFD
 traffic/probe assertions remain required.
 
-This server loads the certificate only at startup. CSI autorotation can update
-files but does not reload this process. Do not renew/change the selected version
+This server loads the certificate only at startup. Do not renew/change the selected version
 during the basic proof; use an approved pinned version if repeatability is
 required. Renewal/hot reload and the full negative matrix remain separate,
 explicitly authorized exercises.
 
 ## 4. Deploy and prove both TLS connections
 
-Prepare each member's application-only AKV CSI delivery, then
+Prepare each member's application-only TLS secret, then
 follow the [proposed customer setup](../docs/howtos/gateway-api-afd-configuration.md#proposed-setup-order).
 The application actor needs only member credentials, including local policy
 permissions. Fleet owns the generated hub BackendTLSPolicy; the platform operator
@@ -276,13 +231,13 @@ Record only sanitized public certificate metadata/fingerprints in evidence.
 
 | Fixture or operation | Preparation and guardrail |
 |---|---|
-| Same-name renewal | Obtain a second trusted AKV issuance/backing-secret version before expiry; update a pinned SPC or confirm CSI autorotation's mounted version, then reload/replace the application. Prove fresh AFD handshakes, not only pooled connections. |
+| Same-name renewal | Obtain a second trusted AKV issuance/backing-secret version before expiry; replace the TLS secrets and restart the application. Prove fresh AFD handshakes, not only pooled connections. |
 | Origin-name rotation | Reserve/enroll the new name and deploy dual-name coverage everywhere, then update each member policy. Conflicting otherwise-valid identities withdraw the AFD route; after eligible agreement Fleet updates the hub projection automatically. Record exclusions and require fresh agreement before re-admission. Verify new SNI/traffic before retiring old coverage. |
 | Wrong-name failure | Use a certificate for another authorized test name in an isolated fixture. Do not request someone else's identity. |
 | Untrusted chain | Use a disposable local test CA only for the negative case; never add it as AFD trust or call it a positive fixture. |
 | Expired certificate | Arrange an authorized retained expired test certificate/key or wait for an approved short-lived fixture to expire. Do not change clocks or attempt to backdate a public-CA issuance. |
 | Incomplete chain | Use an isolated chain that demonstrably fails at AFD; cached/fetched intermediates can invalidate a naive negative test. |
-| Cleanup | Collect sanitized evidence, have the operator withdraw hub routing, confirm no delivery and generated-policy reference cleanup, then retire member policies/workloads/SPCs/ServiceAccounts. The fixture deletes no AKV objects or external federation; owners retire dedicated grants/certificates separately within approved scope. Do not delete shared DNS, identities or issuers. |
+| Cleanup | Collect sanitized evidence, withdraw hub routing, confirm generated-policy cleanup, and delete the test namespaces and their secrets. Owners retire dedicated grants/certificates separately within approved scope. Do not delete shared DNS, identities or issuers. |
 
 If a negative certificate cannot be obtained safely or a case is not executed,
 report it as blocked/skipped rather than manufacturing a pass. Certificate
