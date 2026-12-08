@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -287,6 +288,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 
 		reqs := make([]reconcile.Request, 0, len(endpointSliceExportList.Items))
 		for _, endpointSliceExport := range endpointSliceExportList.Items {
+			if !objectmeta.IsMemberReservedNamespace(endpointSliceExport.Namespace) {
+				continue
+			}
 			reqs = append(reqs, reconcile.Request{
 				NamespacedName: types.NamespacedName{
 					Namespace: endpointSliceExport.Namespace,
@@ -297,8 +301,10 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 		return reqs
 	})
 
+	// Member clusters only export EndpointSlices to their reserved namespaces in the hub cluster; skip
+	// EndpointSliceExports created elsewhere.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&fleetnetv1alpha1.EndpointSliceExport{}).
+		For(&fleetnetv1alpha1.EndpointSliceExport{}, builder.WithPredicates(objectmeta.MemberReservedNamespacePredicate())).
 		Watches(&fleetnetv1alpha1.ServiceImport{}, eventHandlers).
 		Complete(r)
 }

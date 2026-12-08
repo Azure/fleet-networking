@@ -32,9 +32,11 @@ const (
 	hubCAEnvKey           = "HUB_CERTIFICATE_AUTHORITY"
 	hubKubeHeaderEnvKey   = "HUB_KUBE_HEADER"
 
+	// HubNamespacePrefix is the prefix of the namespaces reserved for member clusters in the hub cluster.
+	HubNamespacePrefix = "fleet-member-"
 	// Naming pattern of member cluster namespace in hub cluster, should be the same as envValue as defined in
 	// https://github.com/Azure/fleet/blob/main/pkg/utils/common.go
-	HubNamespaceNameFormat = "fleet-member-%s"
+	HubNamespaceNameFormat = HubNamespacePrefix + "%s"
 )
 
 // PrepareHubConfig return the config holding attributes for a Kubernetes client to request hub cluster.

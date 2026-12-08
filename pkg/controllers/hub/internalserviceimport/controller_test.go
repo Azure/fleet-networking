@@ -25,11 +25,11 @@ import (
 )
 
 const (
-	hubNSForMemberA       = "bravelion"
+	hubNSForMemberA       = "fleet-member-bravelion"
 	clusterIDForMemberA   = "0"
-	hubNSForMemberB       = "highflyingcat"
+	hubNSForMemberB       = "fleet-member-highflyingcat"
 	clusterIDForMemberB   = "1"
-	hubNSForMemberC       = "singingbutterfly"
+	hubNSForMemberC       = "fleet-member-singingbutterfly"
 	clusterIDForMemberC   = "2"
 	memberUserNS          = "work"
 	svcName               = "app"

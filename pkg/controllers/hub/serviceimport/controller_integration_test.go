@@ -523,4 +523,84 @@ var _ = Describe("Test ServiceImport Controller", func() {
 			}, timeout, interval).Should(BeTrue())
 		})
 	})
+
+	Context("InternalServiceExport outside member reserved namespaces", func() {
+		var serviceImport *fleetnetv1alpha1.ServiceImport
+		var internalServiceExport *fleetnetv1alpha1.InternalServiceExport
+		var nonReservedInternalServiceExport *fleetnetv1alpha1.InternalServiceExport
+
+		BeforeEach(func() {
+			internalServiceExport = &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testNamespace + "-" + testServiceName,
+					Namespace: testMemberClusterB,
+				},
+				Spec: *internalServiceExportSpec.DeepCopy(),
+			}
+			internalServiceExport.Spec.ServiceReference.ClusterID = "member-cluster-b"
+			controllerutil.AddFinalizer(internalServiceExport, objectmeta.InternalServiceExportFinalizer)
+
+			// The finalizer is set at creation time to bypass the check that skips InternalServiceExports not yet
+			// processed by the InternalServiceExport controller.
+			nonReservedInternalServiceExport = &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testNamespace + "-" + testServiceName,
+					Namespace: testNamespace,
+				},
+				Spec: *internalServiceExportSpec.DeepCopy(),
+			}
+			nonReservedInternalServiceExport.Spec.ServiceReference.ClusterID = "non-reserved-cluster"
+			controllerutil.AddFinalizer(nonReservedInternalServiceExport, objectmeta.InternalServiceExportFinalizer)
+
+			By("Creating internalServiceExports")
+			Expect(k8sClient.Create(ctx, internalServiceExport)).Should(Succeed())
+			Expect(k8sClient.Create(ctx, nonReservedInternalServiceExport)).Should(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Deleting serviceImport if exists")
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, serviceImport))).Should(Succeed())
+
+			By("Deleting internalServiceExports if exist")
+			Eventually(func() error {
+				return client.IgnoreNotFound(deleteInternalServiceExport(internalServiceExport))
+			}, timeout, interval).Should(Succeed())
+			Eventually(func() error {
+				return client.IgnoreNotFound(deleteInternalServiceExport(nonReservedInternalServiceExport))
+			}, timeout, interval).Should(Succeed())
+		})
+
+		It("should resolve serviceImport without the internalServiceExport outside member reserved namespaces", func() {
+			By("Creating serviceImport")
+			serviceImport = &fleetnetv1alpha1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testServiceName,
+					Namespace: testNamespace,
+				},
+			}
+			Expect(k8sClient.Create(ctx, serviceImport)).Should(Succeed())
+
+			By("Checking serviceImport")
+			Eventually(func() string {
+				if err := k8sClient.Get(ctx, serviceImportKey, serviceImport); err != nil {
+					return err.Error()
+				}
+				want := fleetnetv1alpha1.ServiceImportStatus{
+					Clusters: []fleetnetv1alpha1.ClusterStatus{
+						{
+							Cluster: "member-cluster-b",
+						},
+					},
+					Type:  fleetnetv1alpha1.ClusterSetIP,
+					Ports: importServicePorts,
+				}
+				return cmp.Diff(want, serviceImport.Status, options...)
+			}, timeout, interval).Should(BeEmpty())
+
+			By("Checking the internalServiceExport outside member reserved namespaces is not processed")
+			var got fleetnetv1alpha1.InternalServiceExport
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(nonReservedInternalServiceExport), &got)).Should(Succeed())
+			Expect(got.Status.Conditions).Should(BeEmpty())
+		})
+	})
 })

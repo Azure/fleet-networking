@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/trafficmanager/armtrafficmanager"
+	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -16,6 +17,38 @@ import (
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 )
+
+func TestInternalServiceExportIndexerFunc(t *testing.T) {
+	tests := []struct {
+		name      string
+		namespace string
+		want      []string
+	}{
+		{
+			name:      "member reserved namespace",
+			namespace: "fleet-member-member-1",
+			want:      []string{"work/app"},
+		},
+		{
+			name:      "namespace outside member reserved namespaces",
+			namespace: "work",
+			want:      []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			export := &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: tt.namespace, Name: "work-app"},
+				Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+					ServiceReference: fleetnetv1alpha1.ExportedObjectReference{NamespacedName: "work/app"},
+				},
+			}
+			if got := internalServiceExportIndexerFunc(export); !cmp.Equal(got, tt.want) {
+				t.Errorf("internalServiceExportIndexerFunc() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestIsValidTrafficManagerEndpoint(t *testing.T) {
 	tests := []struct {

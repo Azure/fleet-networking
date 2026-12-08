@@ -31,6 +31,7 @@ import (
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/eventrecorder"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/test/common/trafficmanager/fakeprovider"
 )
 
@@ -53,7 +54,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "valid-endpoint",
-				Namespace: memberClusterNames[0],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[0]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -82,7 +83,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "invalid-endpoint",
-				Namespace: memberClusterNames[1],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[1]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -109,7 +110,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "other-service",
-				Namespace: memberClusterNames[2],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[2]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -135,7 +136,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "endpoint-not-in-the-atm-profile",
-				Namespace: memberClusterNames[3],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[3]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -164,7 +165,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "endpoint-create-bad-request-err",
-				Namespace: memberClusterNames[4],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[4]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -193,7 +194,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "endpoint-create-internal-server-err",
-				Namespace: memberClusterNames[5],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[5]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -222,7 +223,7 @@ var (
 		{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "endpoint-create-forbidden-err",
-				Namespace: memberClusterNames[6],
+				Namespace: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, memberClusterNames[6]),
 			},
 			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
 				Ports: []fleetnetv1alpha1.ServicePort{
@@ -337,7 +338,7 @@ var _ = BeforeSuite(func() {
 		By(fmt.Sprintf("Create member cluster system namespace %v", name))
 		ns = corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: name,
+				Name: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, name),
 			},
 		}
 		Expect(k8sClient.Create(ctx, &ns)).Should(Succeed())
@@ -363,7 +364,7 @@ var _ = AfterSuite(func() {
 		By(fmt.Sprintf("Delete member cluster system namespace %v", name))
 		ns := corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: name,
+				Name: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, name),
 			},
 		}
 		Expect(k8sClient.Delete(ctx, &ns)).Should(Succeed())
