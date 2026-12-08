@@ -19,28 +19,21 @@ func TestValidateOriginTLSCRDs(t *testing.T) {
 	tests := []struct {
 		name      string
 		policy    map[string]interface{}
-		export    map[string]interface{}
 		readError error
 		wantError string
 	}{
-		{name: "both required served schemas", policy: map[string]interface{}{"name": "v1alpha3", "served": true}, export: originTLSExportVersion()},
+		{name: "only hub policy CRD required", policy: map[string]interface{}{"name": "v1", "served": true}},
 		{name: "missing policy CRD", wantError: "backendtlspolicies"},
 		{name: "denied CRD read", readError: errors.New("forbidden"), wantError: "forbidden"},
-		{name: "wrong policy version", policy: map[string]interface{}{"name": "v1alpha2", "served": true}, wantError: "v1alpha3"},
-		{name: "unserved policy version", policy: map[string]interface{}{"name": "v1alpha3", "served": false}, wantError: "v1alpha3"},
-		{name: "missing internal CRD", policy: map[string]interface{}{"name": "v1alpha3", "served": true}, wantError: "internalserviceexports"},
-		{name: "old internal schema", policy: map[string]interface{}{"name": "v1alpha3", "served": true},
-			export: map[string]interface{}{"name": "v1alpha1", "served": true}, wantError: "required schema"},
-		{name: "unserved internal schema", policy: map[string]interface{}{"name": "v1alpha3", "served": true},
-			export: map[string]interface{}{"name": "v1alpha1", "served": false}, wantError: "v1alpha1"},
+		{name: "old experimental policy version", policy: map[string]interface{}{"name": "v1alpha3", "served": true}, wantError: "serving v1 "},
+		{name: "unserved policy version", policy: map[string]interface{}{"name": "v1", "served": false}, wantError: "serving v1 "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := &originTLSCRDReader{err: tt.readError, objects: map[string]map[string]interface{}{
-				"backendtlspolicies.gateway.networking.k8s.io":      tt.policy,
-				"internalserviceexports.networking.fleet.azure.com": tt.export,
+				"backendtlspolicies.gateway.networking.k8s.io": tt.policy,
 			}}
-			err := validateOriginTLSCRDs(context.Background(), reader, reader)
+			err := validateOriginTLSCRDs(context.Background(), reader)
 			if tt.wantError == "" && err != nil {
 				t.Fatal(err)
 			}
@@ -48,17 +41,6 @@ func TestValidateOriginTLSCRDs(t *testing.T) {
 				t.Fatalf("validation error = %v, want %q", err, tt.wantError)
 			}
 		})
-	}
-}
-
-func originTLSExportVersion() map[string]interface{} {
-	return map[string]interface{}{
-		"name": "v1alpha1", "served": true,
-		"schema": map[string]interface{}{"openAPIV3Schema": map[string]interface{}{
-			"properties": map[string]interface{}{"spec": map[string]interface{}{
-				"properties": map[string]interface{}{"originTLS": map[string]interface{}{"type": "object"}},
-			}},
-		}},
 	}
 }
 

@@ -32,13 +32,18 @@ func TestHTTPSPipelineParametersAndSecretDelivery(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(data), &pipeline); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"afdOnly", "enableOriginTLS"} {
+	for _, parameter := range pipeline.Parameters {
+		if parameter.Name == "enableOriginTLS" {
+			t.Fatal("AFD CI must not expose an HTTPS coverage opt-out")
+		}
+	}
+	for name, want := range map[string]interface{}{"afdOnly": false, "originCertificateSecretVersion": "latest"} {
 		found := false
 		for _, parameter := range pipeline.Parameters {
 			if parameter.Name == name {
 				found = true
-				if parameter.Default != false {
-					t.Fatalf("%s must default off", name)
+				if parameter.Default != want {
+					t.Fatalf("%s default=%v, want %v", name, parameter.Default, want)
 				}
 			}
 		}
@@ -50,10 +55,10 @@ func TestHTTPSPipelineParametersAndSecretDelivery(t *testing.T) {
 		for _, jobs := range expansion {
 			for _, job := range jobs {
 				if job.Condition != "and(succeeded(), or(eq('${{ parameters.afdOnly }}', 'false'), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true')))" ||
-					job.Variables["ENABLE_AFD_PRIVATE_HTTPS_PROOF"] != "${{ lower(and(parameters.enableOriginTLS, eq(lower(scenario.value.ENABLE_AZURE_FRONT_DOOR), 'true'))) }}" ||
+					job.Variables["ENABLE_AFD_PRIVATE_HTTPS_PROOF"] != "$(ENABLE_AZURE_FRONT_DOOR)" ||
 					job.Variables["ENABLE_ORIGIN_TLS"] != "$(ENABLE_AFD_PRIVATE_HTTPS_PROOF)" ||
 					job.Variables["ORIGIN_TLS_NAMESPACE"] != "https-proof-$(E2E_RUN_ID)" {
-					t.Fatal("pipeline must isolate opt-in HTTPS to AFD and choose a run-specific namespace")
+					t.Fatal("pipeline must scope HTTPS to AFD and choose a run-specific namespace")
 				}
 			}
 		}
@@ -158,6 +163,7 @@ func TestHTTPSMemberSetupDoesNotProvisionServingIdentity(t *testing.T) {
 			afdTestEnvironment(t)
 			t.Setenv("ENABLE_AZURE_FRONT_DOOR", enabled)
 			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", proof)
+			t.Setenv("ENABLE_ORIGIN_TLS", "")
 			for key, value := range httpsSecretEnvironment() {
 				t.Setenv(key, value)
 			}
@@ -218,6 +224,7 @@ func TestHTTPSProfileCleanupNamespaceAndHubOwnership(t *testing.T) {
 			afdTestEnvironment(t)
 			t.Setenv("ENABLE_AZURE_FRONT_DOOR", enabled)
 			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", tt.proof)
+			t.Setenv("ENABLE_ORIGIN_TLS", "")
 			for key, value := range httpsSecretEnvironment() {
 				t.Setenv(key, value)
 			}

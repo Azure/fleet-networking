@@ -16,18 +16,15 @@ import (
 )
 
 // Readers must bypass the managers' caches: these checks run before cache startup.
-func validateOriginTLSCRDs(ctx context.Context, policyReader, exportReader client.Reader) error {
+func validateOriginTLSCRDs(ctx context.Context, policyReader client.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	checks := []struct {
 		reader  client.Reader
 		name    string
 		version string
-		field   []string
 	}{
-		{policyReader, "backendtlspolicies.gateway.networking.k8s.io", "v1alpha3", nil},
-		{exportReader, "internalserviceexports.networking.fleet.azure.com", "v1alpha1",
-			[]string{"schema", "openAPIV3Schema", "properties", "spec", "properties", "originTLS"}},
+		{policyReader, "backendtlspolicies.gateway.networking.k8s.io", "v1"},
 	}
 	for _, check := range checks {
 		crd := &unstructured.Unstructured{}
@@ -48,12 +45,6 @@ func validateOriginTLSCRDs(ctx context.Context, policyReader, exportReader clien
 				continue
 			}
 			ready = true
-			if len(check.field) > 0 {
-				_, ready, err = unstructured.NestedMap(version, check.field...)
-				if err != nil {
-					return fmt.Errorf("read originTLS schema in %s: %w", check.name, err)
-				}
-			}
 			break
 		}
 		if !ready {

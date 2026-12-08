@@ -84,7 +84,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 		}, metav1.ConditionFalse},
 		{"TLS references unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			g.Spec.Listeners[0].Protocol = gatewayv1.HTTPSProtocolType
-			g.Spec.Listeners[0].TLS = &gatewayv1.GatewayTLSConfig{CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "certificate"}}}
+			g.Spec.Listeners[0].TLS = &gatewayv1.ListenerTLSConfig{CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "certificate"}}}
 		}, metav1.ConditionFalse},
 		{"conflicting listeners", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			second := g.Spec.Listeners[0]
@@ -93,7 +93,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 		}, metav1.ConditionFalse},
 		{"stale class acceptance", func(_ *gatewayv1.Gateway, c *gatewayv1.GatewayClass) { c.Generation++ }, metav1.ConditionFalse},
 		{"static address unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
-			g.Spec.Addresses = []gatewayv1.GatewayAddress{{Value: "10.0.0.1"}}
+			g.Spec.Addresses = []gatewayv1.GatewaySpecAddress{{Value: "10.0.0.1"}}
 		}, metav1.ConditionFalse},
 	}
 	for _, tt := range tests {

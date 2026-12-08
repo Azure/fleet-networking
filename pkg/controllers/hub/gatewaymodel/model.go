@@ -111,11 +111,11 @@ type Backend struct {
 	Origins          []Origin
 	TLSHostname      string
 	TargetUID        string
-	TLSProvenance    string
+	TLSProvenance    string // Hub policy UID and generation bound to this snapshot.
 	ExcludedOrigins  []ExcludedOrigin
 }
 
-// ExcludedOrigin records a member-local failure, never an identity vote.
+// ExcludedOrigin records a private-origin discovery or membership exclusion.
 type ExcludedOrigin struct {
 	Cluster string
 	Reason  string
@@ -398,7 +398,7 @@ func validateBackend(backend Backend, backendKey, routeKey string) error {
 			return err
 		}
 		if backend.TargetUID == "" || backend.TLSProvenance == "" {
-			return fmt.Errorf("HTTPS backend requires target UID and source provenance")
+			return fmt.Errorf("HTTPS backend requires target UID and hub policy provenance")
 		}
 	} else if backend.TargetUID != "" || backend.TLSProvenance != "" || len(backend.ExcludedOrigins) != 0 {
 		return fmt.Errorf("HTTP backend cannot carry TLS authorization")

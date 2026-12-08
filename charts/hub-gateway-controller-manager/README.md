@@ -19,7 +19,7 @@ broader future contract shown in some configuration examples.
 | Area | Current limitation |
 |---|---|
 | Listeners | Exactly one listener per Gateway |
-| Protocol and port | HTTP on port 80 by default; HTTPS requires the separate `enableOriginTLS` opt-in and its prerequisites below |
+| Protocol and port | Explicit HTTP/80 or HTTPS/443 listener; TLS capability defaults on with AFD and requires the hub policy CRD below |
 | Hostnames | No listener or HTTPRoute hostname restrictions; uses the default AFD endpoint domain, not custom domains |
 | Path matching | Only `PathPrefix: /` (including the default match); no Exact or non-root paths |
 | Other matching | No header, query-parameter or method matching |
@@ -86,8 +86,10 @@ values alone does not enable the feature.
 
 Before enabling AFD, the platform operator must:
 
-1. Install Gateway API v1.2.1 and the current Fleet networking CRDs on the hub,
-   including the updated InternalServiceExport private-origin schema.
+1. Install Gateway API v1.4.0 **standard CRDs**, including BackendTLSPolicy
+   `v1`, and the current Fleet networking CRDs on the hub, including the
+   updated InternalServiceExport private-origin schema. For an explicitly
+   TLS-disabled HTTP-only installation, the BackendTLSPolicy CRD may be omitted.
 2. Provision the AFD resource group and an identity supported by the existing
    Azure cloud-config authentication path. Provide its subscription/authentication
    configuration in an existing Secret in `fleetSystemNamespace`. The chart never
@@ -154,7 +156,7 @@ custom domains or certificate management.
 |---|---|---|
 | `fleetSystemNamespace` | `fleet-system` | Namespace for controller workloads, identities and configuration Secret |
 | `afd.enabled` | `false` | Explicitly enable Gateway/Fleet controllers and cluster RBAC |
-| `enableOriginTLS` | `false` | Enable HTTPS/origin TLS; requires `afd.enabled=true` and preinstalled TLS CRDs |
+| `enableOriginTLS` | `true` | Support HTTPS when AFD is enabled; requires preinstalled hub policy CRD. Set `false` for HTTP-only testing |
 | `afd.resourceGroup` | Empty | Required when enabled |
 | `afd.cloudConfigSecret.name` | Empty | Existing Secret in `fleetSystemNamespace`; required when enabled |
 | `afd.cloudConfigSecret.key` | `azure.json` | Selected configuration key; required when enabled |
@@ -195,61 +197,84 @@ dataplane readiness.
 
 ## Opt-in HTTPS installation and upgrade
 
-`enableOriginTLS` and the binary flag `--enable-origin-tls` default to `false`.
-HTTP mode has no BackendTLSPolicy watch or experimental CRD dependency.
-Enabling TLS without `afd.enabled=true` (`--enable-afd=true`) is rejected.
+`enableOriginTLS` and the binary flag `--enable-origin-tls` default to `true`.
+They are inactive while AFD is disabled; `afd.enabled` / `--enable-afd` still
+default to `false`. AFD-enabled installations therefore need the standard
+hub policy CRD even if their current listeners are HTTP, unless TLS is explicitly
+disabled. TLS capability does not convert an HTTP listener into HTTPS.
 The feature operates in the hub control plane; public MCS APIs remain unchanged.
 
 Upgrade in this order:
 
-1. Install the release's upgraded hub InternalServiceExport CRD from
-   `config/crd/bases/networking.fleet.azure.com_internalserviceexports.yaml`
-   **before** enabling any member or hub TLS option. Its served `v1alpha1`
-   schema must retain `spec.originTLS`. No additional API field is needed for
-   the metadata-only heartbeat.
-2. Explicitly install the pinned **Gateway API v1.2.1 experimental CRDs** on
-   the hub and participating members:
+1. Explicitly install the pinned **Gateway API v1.4.0 standard CRDs** on
+   the hub only:
 
    ```bash
-   kubectl --context <verified-cluster-context> apply --server-side \
-     -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/experimental-install.yaml
+   kubectl --context <verified-hub-context> apply --server-side \
+     -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.0/standard-install.yaml
    ```
 
-   BackendTLSPolicy must be served as `gateway.networking.k8s.io/v1alpha3`;
-   installing only standard-channel CRDs is insufficient.
-3. Enable member `enablePrivateLinkOriginDiscovery=true` and
-   `enableOriginTLS=true`, with the additional hub CRD-read permission
-   described in the [member chart](../member-net-controller-manager/README.md#opt-in-https-origin-metadata).
-4. Enable this chart's `enableOriginTLS=true` alongside the existing
-   `afd.enabled=true` configuration. Preserve existing image, resource-group
-   and cloud-config settings when upgrading.
+   BackendTLSPolicy must be served as `gateway.networking.k8s.io/v1`;
+   the 1.4.0 standard bundle includes it. Older experimental policy CRDs are
+   insufficient. Before replacing a CRD with stored `v1alpha3` policies,
+   withdraw HTTPS routing and observe cleanup, then arrange a storage-version
+   migration with the CRD owner. On disposable test hubs, an approved alternative
+   is to retire the unused old policies and recreate their CRD before installing
+   the standard bundle. Do not delete a shared CRD or assume that changing
+   manifest `apiVersion` migrates stored objects; this chart performs no migration.
+2. Keep member `enablePrivateLinkOriginDiscovery=true`. Members need no
+   BackendTLSPolicy CRD, TLS controller flag, policy RBAC or hub-schema reads.
+   Application owners configure HTTPS serving and certificates independently.
+3. Enable `afd.enabled=true`; TLS capability is on by default. If an earlier
+   release explicitly saved `enableOriginTLS=false`, override it with
+   `--set enableOriginTLS=true`. Preserve existing image, resource-group and
+   cloud-config settings when upgrading.
 
-The enabled hub checks both CRDs through its uncached API reader before
-registering controllers. Missing or unserved BackendTLSPolicy versions, old
-InternalServiceExport schemas, and forbidden CRD reads fail startup. Neither
-manager fetches or installs CRDs dynamically.
+4. Have the hub operator create a same-namespace BackendTLSPolicy targeting the
+   Fleet ServiceImport, with one shared precise hostname and `System` trust.
+   See the [customer workflow](../../docs/howtos/gateway-api-afd-configuration.md#proposed-https-origins).
 
-TLS conditionally adds BackendTLSPolicy `get/list/watch/create/update/patch/delete`
-and status `get/update/patch`. The chart grants only name-scoped CRD `get` for
-the two startup checks. It adds no Secret API or Azure Key Vault permissions.
+The enabled hub checks the BackendTLSPolicy CRD through its uncached API reader
+before registering controllers. Missing/unserved `v1` or forbidden CRD
+reads fail startup. No TLS-specific InternalServiceExport schema is required.
+Neither manager fetches or installs CRDs dynamically.
+
+TLS conditionally adds BackendTLSPolicy `get/list/watch` and status
+`get/update/patch`. The chart grants only name-scoped CRD `get` for that startup
+check. The controller does not create, adopt, edit or delete operator policy
+specs. It adds no Secret API or Azure Key Vault permissions.
 Certificate/identity provisioning and any required external permissions remain
 platform responsibilities.
-
-The one-minute freshness heartbeat is stored in the InternalServiceExport
-`networking.fleet.azure.com/origin-tls-observation` annotation, bound by SHA256
-to the typed `spec.originTLS` snapshot. Unchanged TLS intent therefore does not
-increment the export's generation. Existing member hub-side InternalServiceExport
-update access and hub export read/watch access cover this metadata; no annotation
-subresource, additional schema field or additional RBAC permission is required.
 
 Before disabling TLS or downgrading the hub, withdraw HTTPS Gateways/routes
 while the TLS-enabled controller is running and **observe owned HTTPS cleanup**;
 do not simply flip the feature off with HTTPS resources still active.
-Then disable the hub option and, if desired, the member option. Member disable
-publishes nil TLS metadata on reconciliation; the one-minute heartbeat and
-five-minute maximum freshness bound expire stale metadata. Observe
-withdrawal/expiry before removing schemas or their read permissions. Existing
-HTTP reconciliation remains unaffected.
+Then disable the hub option. Remove operator policies or the policy CRD
+only after no remaining consumers need them. There is no member TLS option,
+exported TLS envelope or freshness heartbeat. Existing HTTP reconciliation
+remains unaffected.
+
+### Disable TLS for HTTP-only testing
+
+For a fresh HTTP-only test installation, add `--set enableOriginTLS=false` to
+the enabled Helm installation command above. For an existing test release,
+preserve its image, cloud configuration and AFD settings:
+
+```bash
+helm upgrade hub-gateway ./charts/hub-gateway-controller-manager \
+  --namespace fleet-system --reuse-values --set enableOriginTLS=false
+```
+
+The binary equivalent is `--enable-afd=true --enable-origin-tls=false`, alongside
+the existing cloud-config and resource-group arguments. Explicit opt-out removes
+the BackendTLSPolicy startup check, watch and chart policy/CRD-read RBAC; HTTPS
+listeners are rejected, not downgraded to HTTP.
+
+**Disabling the capability is not a withdrawal operation.** Before disabling it
+on a controller with active HTTPS resources, remove HTTPS routing while TLS is
+still enabled and observe owned cleanup as described above. Re-enable with
+`--set enableOriginTLS=true` / `--enable-origin-tls=true` after installing the
+required hub CRD. Do not remove a shared CRD while other consumers need it.
 
 ## Origin-observation diagnostics
 

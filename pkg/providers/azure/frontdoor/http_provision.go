@@ -43,7 +43,8 @@ type HTTPPreviewProvisioningResult struct {
 }
 
 // graphMismatchError identifies affirmative configuration/approval evidence.
-// SDK, cancellation and ambiguous inventory errors must never authorize suspension.
+// In HTTP mode, SDK, cancellation and ambiguous inventory errors do not
+// authorize suspension.
 type graphMismatchError struct{ message string }
 
 func (e *graphMismatchError) Error() string { return e.message }
@@ -53,9 +54,11 @@ func graphMismatch(format string, args ...interface{}) error {
 }
 
 // ReconcileHTTPPreview maintains the gated private HTTP graph with at most one
-// write and one 30-second budget, without LRO polling. Callers must first persist
-// cleanup ownership/finalizers and revalidate current authorization. The enabled
-// manager injects this lifecycle; live platform/traffic proof remains separate.
+// graph write and a 30-second graph budget, without LRO polling. HTTPS errors
+// trigger a separately bounded suspension using the original caller context.
+// Callers must first persist cleanup ownership/finalizers and revalidate current
+// authorization. The enabled manager injects this lifecycle; live platform and
+// traffic proof remain separate.
 // Sequential ARM reads do not exclude concurrent writers; the owned profile must
 // be exclusively controller-managed.
 func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner GatewayOwner,
@@ -70,15 +73,18 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	if err != nil {
 		return HTTPPreviewProvisioningResult{}, err
 	}
+	// Exhausting the graph budget must not consume the safety suspension's budget.
+	suspensionCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	defer p.suspendUnverifiedTLS(ctx, owner, model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS, &result, &reconcileErr)
-	_, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
+	secure := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
+	defer p.suspendUnverifiedTLS(suspensionCtx, owner, secure, &result, &reconcileErr)
+	profile, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
 	if err != nil {
 		return HTTPPreviewProvisioningResult{}, err
 	}
 	if !found {
-		return p.stageHTTPPreview(ctx, owner, model)
+		return p.reconcileUnreadyHTTPRoots(ctx, owner, model, profile)
 	}
 	endpointState := ptr.Deref(endpoint.Properties.EnabledState, "")
 	converged, err := endpointReadyForHTTP(endpoint)
@@ -120,7 +126,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 		}
 		var mismatch *graphMismatchError
 		if !errors.As(err, &mismatch) {
-			return httpInventoryProgress(ctx, err)
+			return httpInventoryProgress(ctx, err, secure, endpointState)
 		}
 		if endpointState == armcdn.EnabledStateEnabled {
 			return p.suspendHTTPPreview(ctx, owner, err.Error())
@@ -169,8 +175,12 @@ func (p *RouteProvisioner) suspendUnverifiedTLS(ctx context.Context, owner Gatew
 	*reconcileErr = errors.Join(*reconcileErr, err)
 }
 
-func httpInventoryProgress(ctx context.Context, err error) (HTTPPreviewProvisioningResult, error) {
+func httpInventoryProgress(ctx context.Context, err error, secure bool, endpointState armcdn.EnabledState) (HTTPPreviewProvisioningResult, error) {
 	if errors.Is(err, errInventoryPending) {
+		// Pending inventory cannot prove excluded-origin absence for active TLS.
+		if secure && endpointState == armcdn.EnabledStateEnabled {
+			return HTTPPreviewProvisioningResult{}, err
+		}
 		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: err.Error()}, ctx.Err()
 	}
 	return HTTPPreviewProvisioningResult{}, err
@@ -221,6 +231,21 @@ func (p *RouteProvisioner) VerifyEnabledHTTPPreview(ctx context.Context, owner G
 		return "", err
 	}
 	return *endpoint.Properties.HostName, nil
+}
+
+func (p *RouteProvisioner) reconcileUnreadyHTTPRoots(ctx context.Context, owner GatewayOwner,
+	model gatewaymodel.GlobalGateway, profile armcdn.Profile) (HTTPPreviewProvisioningResult, error) {
+	if model.Listeners[0].Protocol != gatewaymodel.ProtocolHTTPS || profile.ID == nil {
+		return p.stageHTTPPreview(ctx, owner, model)
+	}
+	result, err := p.suspendHTTPPreview(ctx, owner, fmt.Sprintf(
+		"owned AFD profile pending (provisioning=%s, resource=%s); HTTPS inventory cannot be verified",
+		ptr.Deref(profile.Properties.ProvisioningState, ""), ptr.Deref(profile.Properties.ResourceState, "")))
+	if result.Suspension.State == EndpointAbsent || result.Suspension.State == EndpointSuspended {
+		// Fresh provisioning and already isolated endpoints can wait asynchronously.
+		result.State = HTTPPreviewPending
+	}
+	return result, err
 }
 
 func (p *RouteProvisioner) stageHTTPPreview(ctx context.Context, owner GatewayOwner,
@@ -289,8 +314,21 @@ func (p *RouteProvisioner) reconcileOriginTopology(ctx context.Context, owner Ga
 	model gatewaymodel.GlobalGateway, graph HTTPPreviewRequests, state armcdn.EnabledState,
 	change *originTopologyChange) (HTTPPreviewProvisioningResult, error) {
 	if model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS && len(change.stale) != 0 {
-		if err := p.pruneStaleOriginUnderState(ctx, owner, graph, change.stale, state); err != nil {
+		if len(change.missing) == len(graph.Backends.OriginGroups[0].Origins) {
+			// A route-associated group cannot lose its last origin. Stage a replacement
+			// under observed Disabled ingress before returning to stale-origin pruning.
+			if state != armcdn.EnabledStateDisabled {
+				return p.suspendHTTPPreview(ctx, owner, "TLS full-origin replacement requires suspended ingress; "+change.Error())
+			}
+			return p.stageHTTPPreview(ctx, owner, model)
+		}
+		// Once a desired origin exists, stale-first cleanup cannot empty the group.
+		blocked, err := p.pruneStaleOriginUnderState(ctx, owner, graph, change.stale, state)
+		if err != nil {
 			return HTTPPreviewProvisioningResult{}, err
+		}
+		if blocked && state == armcdn.EnabledStateEnabled {
+			return HTTPPreviewProvisioningResult{}, fmt.Errorf("TLS member isolation blocked by a pending stale-origin operation: %w", errInventoryPending)
 		}
 		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: "TLS member isolation pending observed origin absence; " + change.Error()}, ctx.Err()
 	}
@@ -319,7 +357,7 @@ func (p *RouteProvisioner) reconcileOriginTopology(ctx context.Context, owner Ga
 		if _, _, err := p.backends.ensureOrigin(ctx, graph.Roots, group.Name, plan.OriginGroups[0].Origins[i], group.Origins[i]); err != nil {
 			return HTTPPreviewProvisioningResult{}, err
 		}
-	} else if err := p.pruneStaleOriginUnderState(ctx, owner, graph, change.stale, state); err != nil {
+	} else if _, err := p.pruneStaleOriginUnderState(ctx, owner, graph, change.stale, state); err != nil {
 		return HTTPPreviewProvisioningResult{}, err
 	}
 	return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: change.Error()}, ctx.Err()

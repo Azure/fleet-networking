@@ -40,10 +40,14 @@ The pipeline parameters `originKeyVaultName`, `originCertificateSecretName` and
 `originCertificateSecretVersion` populate `ORIGIN_AKV_NAME`,
 `ORIGIN_AKV_CERT_NAME` and `ORIGIN_AKV_CERT_VERSION`. Their defaults identify the
 supplied `akse2efleetkeyvault` / `fleet-e2e-afd-custom-domain-cert` secret at its
-explicit pinned version, not `latest`. Override all three when using another
-approved fixture. Pinning is not proof of access or validity: the authorized CI
-connection must verify that version before any setup. This preflight alone does
-not establish live TLS delivery.
+latest backing-secret version by default. Override the vault/name for another
+approved fixture; an exact 32-hex-digit version remains supported for deliberate
+reproduction. With `originCertificateSecretVersion=latest`, preflight resolves
+the current secret ID once and publishes its exact version for the remaining
+job steps. A rotation affects the next job, not an already selected fixture.
+Pinning is not proof of access or validity: the authorized CI connection must
+verify that version before any setup. Lookup failures or invalid version IDs
+fail closed. This preflight alone does not establish live TLS delivery.
 
 The check streams the Base64 PKCS12 secret through OpenSSL and validates its
 private key, without printing or saving private material. Read, decode, PFX and
@@ -55,10 +59,12 @@ immediately before use and deliver member-local Kubernetes TLS Secrets.
 ### AFD HTTPS in the existing Azure Pipeline
 
 Use the existing definition 489143 and the branch containing these changes.
-Set `afdOnly=true` to skip non-AFD jobs and `enableOriginTLS=true` to enable the
-installed-controller `afd-private-https-proof`. Both parameters default to
-`false`: the normal matrix and its HTTP AFD behavior are unchanged. Enabling
-HTTPS without `afdOnly` still runs the other, unchanged scenarios.
+Set `afdOnly=true` to skip non-AFD jobs; it defaults to `false`.
+TLS capability and the installed-controller `afd-private-https-proof` are
+required in AFD jobs. There is no pipeline TLS opt-out parameter; non-AFD
+scenarios remain unchanged. AFD jobs require the approved origin hostname and
+certificate inputs below. Local HTTP-only testing remains supported through
+the shell and chart overrides documented below.
 
 Set the **non-secret** run parameters `azureSubscriptionId` to the approved test
 subscription and `originTLSHostname` to the approved precise DNS SAN on the pinned
@@ -85,12 +91,14 @@ To save these values in ADO without changing the YAML:
 3. Save the pipeline variables. Do not create a variable group; the YAML does
    not reference one.
 4. Select **Run pipeline**, choose the branch containing these changes, enable
-   `afdOnly` and `enableOriginTLS`, and leave `azureSubscriptionId` and
+   `afdOnly` if only AFD is wanted, and leave `azureSubscriptionId` and
    `originTLSHostname` at `use-pipeline-variable`. Keep the approved service
-   connection and pinned certificate parameters selected.
+   connection and certificate parameters selected. Keep
+   `originCertificateSecretVersion=latest` to follow rotations between jobs.
 
 The [fixture runbook](https-origins-certificates.md#observed-live-validation)
-records a successful scoped live proof. Its HTTPS suite, including fixture
+records a historical scoped live proof of the superseded member-policy design.
+The revised hub-only lifecycle is not yet live-verified. That HTTPS suite, including fixture
 cleanup, took approximately 81 minutes; the full pipeline took approximately
 2 hours 21 minutes. These are observations from one run, not timeout settings or
 completion guarantees: AFD propagation and cleanup duration vary. An active
@@ -114,8 +122,11 @@ and matching private key to owner-only files in a private
 agent-temporary directory outside the checkout and log artifacts. The files
 exist only for the test invocation, not the provisioning phase. Exit and
 interrupt/termination traps remove the generated files/directory, including
-on download, conversion or test failure. Abrupt agent loss relies on disposable
-agent cleanup.
+on download, conversion or test failure. Tests run in an isolated process group:
+INT/TERM is forwarded, with five seconds for graceful shutdown before forced
+termination. The wrapper waits before deleting certificate files and preserves
+exit status 130/143. Abrupt agent loss or SIGKILL of the wrapper relies on
+disposable agent cleanup.
 
 The Go runner creates immutable `kubernetes.io/tls` Secrets only in the freshly
 created member namespaces and mounts them read-only into the application.
@@ -134,7 +145,7 @@ exact HTTPS namespace is included in profile cleanup, with the original hub-UID,
 Gateway-UID/name, controller and resource-scope ownership checks still required.
 Obtain approval for the test subscription, shared resource group and
 setup/certificate-download/member-Secret/test/log/cleanup scope before queueing.
-The customer AKV CSI example remains an independent application-delivery option,
+Customer-managed AKV CSI delivery remains an independent application-delivery option,
 not a prerequisite for this E2E fixture. Offline checks or a
 pipeline preview are not a successful live TLS run.
 
@@ -222,9 +233,10 @@ Contributor on both member node resource groups.
 For the proposed end-to-end HTTPS follow-up, first-party test owners should
 review the separate [origin hostname/certificate fixture guide](https-origins-certificates.md).
 It covers approved DNS identity, conditional OneCert/public-CA enrollment,
-private-key custody, member Service-targeted policies/automatic hub projection,
-preflight, rotation and negative fixtures. This is
-preparation only; no TLS E2E opt-in/command exists yet. The implementation and
+private-key custody, the operator-authored hub ServiceImport policy,
+preflight, rotation and negative fixtures. The explicitly gated executable
+fixture is documented above; its revised hub-only lifecycle still needs live
+validation. The implementation and
 required live scenarios remain in the
 [HTTPS proposal](../docs/design/gep-1748-https-origins-proposal.md#e2e-testing-requirements).
 
@@ -588,14 +600,18 @@ assertions. Its live execution remains deferred.
 
 #### Installed-controller private HTTPS proof (prepared, not live-verified)
 
-HTTPS has a separate `ENABLE_AFD_PRIVATE_HTTPS_PROOF=true` opt-in and
-`afd-private-https-proof` label; ordinary HTTP runs do not select it.
+AFD E2E runs select HTTPS by default, using the `afd-private-https-proof` label.
+`ENABLE_ORIGIN_TLS` defaults to `ENABLE_AZURE_FRONT_DOOR`, and
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF` defaults to that TLS capability. Explicitly
+disable both for HTTP-only testing, as shown below. Non-AFD runs remain off.
 See the [certificate fixture interface](https-origins-certificates.md#executable-fixture-interface)
 for protected certificate-file inputs, member TLS Secret delivery, required
 candidate images, CRD-first setup and
-explicit live-scope approval. The scenario checks both TLS hops, real probes,
-member-local metadata revocation, provider-verified isolation, no HTTP fallback,
-all-ineligible withdrawal and cleanup. It is compiled offline, not live-verified.
+explicit live-scope approval. The policy CRD and TLS capability are hub-only;
+members serve HTTPS with ordinary ServiceExports. The scenario checks both TLS
+hops, real probes, both-member delivery, operator hub-policy deletion, sustained
+withdrawal, no HTTP fallback and cleanup. The revised lifecycle is compiled
+offline, not live-verified; historical member-policy proof is not its validation.
 
 #### Installed-controller private HTTP proof (prepared, not live-verified)
 
@@ -608,7 +624,10 @@ The scenario does not install a controller, call the provisioning methods itself
 or edit generated ServiceImports. Only explicitly admitted E2E automation
 approves its exact correlated Private Link requests.
 
-For the **standard full-suite workflow**, use the single public AFD opt-in:
+For the **HTTP full-suite workflow**, explicitly opt out of the default TLS
+capability and HTTPS proof. For the default HTTPS workflow, use the
+[certificate runbook](https-origins-certificates.md#executable-fixture-interface)
+instead; approved hostname/certificate inputs and its secure wrapper are required.
 
 ```bash
 export AZURE_SUBSCRIPTION_ID=<AUTHORIZED-SUBSCRIPTION-ID>
@@ -616,6 +635,8 @@ export AZURE_RESOURCE_GROUP=<AUTHORIZED-E2E-RESOURCE-GROUP>
 export AZURE_NETWORK_SETTING=shared-vnet
 export ENABLE_TRAFFIC_MANAGER=false
 export ENABLE_AZURE_FRONT_DOOR=true
+export ENABLE_ORIGIN_TLS=false
+export ENABLE_AFD_PRIVATE_HTTPS_PROOF=false
 
 make e2e-setup
 make e2e-tests
@@ -628,7 +649,10 @@ and installs the hub Gateway controller using the actual AKS kubelet identities.
 It grants member identities Reader on their own node resource groups and the hub
 identity CDN Profile Contributor on the test resource group. The public opt-in
 also enables the existing Gateway scenarios and the private HTTP proof; ATM
-remains independent. Only shared-vnet and the default hub/member cluster names
+remains independent. The explicit TLS opt-out avoids the standard policy CRD
+and certificate requirements for this HTTP-only test. To run HTTP tests while
+retaining default TLS support, set only `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false`;
+the hub policy CRD is then still required. Only shared-vnet and the default hub/member cluster names
 are supported by this proof.
 
 Setup also verifies both member AKS identities and their node resource groups'
@@ -660,6 +684,8 @@ the normal observed graph, traffic, probe, withdrawal and cleanup checks.
 
 For an explicitly authorized **retained diagnostic**, also export
 `RETAIN_AFD_E2E_SETUP=true`. It defaults off and requires the public AFD opt-in.
+Keep `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false`; retaining HTTPS key fixtures remains
+unsupported.
 The runner focuses on the AFD diagnostic, retains its Gateway/HTTPRoute, member
 workloads/PLS, suite namespaces and Azure environment on failure or interruption,
 and omits destructive withdrawal/cleanup phases. After successful graph, traffic

@@ -7,7 +7,7 @@ require (
 	go.goms.io/fleet v0.18.16
 )
 
-require sigs.k8s.io/gateway-api v1.2.1
+require sigs.k8s.io/gateway-api v1.4.0
 
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v7 v7.3.0 // indirect

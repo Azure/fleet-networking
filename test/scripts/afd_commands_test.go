@@ -134,24 +134,25 @@ func TestAFDCommandFailureStopsWork(t *testing.T) {
 	}
 }
 
-func TestHTTPSInstallationGrantsSchemaReadBeforeMemberUpgrade(t *testing.T) {
+func TestHTTPSInstallationRequiresPolicyOnlyOnHub(t *testing.T) {
 	afdTestEnvironment(t)
 	log := installAFDCommandStubs(t)
-	t.Setenv("ENABLE_ORIGIN_TLS", enabled)
+	t.Setenv("ENABLE_ORIGIN_TLS", "")
 	output, err := runAFDScript(t, "./install-afd.sh")
 	if err != nil {
 		t.Fatalf("TLS installation failed: %s: %v\n%s", output, err, readAFDFile(t, log))
 	}
 	commands := readAFDFile(t, log)
 	for _, member := range []string{"member-1", "member-2"} {
-		binding := strings.Index(commands, "create clusterrolebinding fleet-origin-tls-schema-reader-"+member)
 		upgrade := strings.Index(commands, "helm upgrade member-net-controller-manager ./charts/member-net-controller-manager --kube-context "+member+"-admin")
-		if binding < 0 || upgrade < binding {
-			t.Fatalf("member enabled without hub schema read: %s", commands)
+		if upgrade < 0 {
+			t.Fatalf("member private-origin discovery was not upgraded: %s", commands)
 		}
 	}
-	if strings.Count(commands, "--set enableOriginTLS=true") != 3 ||
-		strings.Count(commands, "apply --server-side -f ") != 4 {
+	if strings.Contains(commands, "fleet-origin-tls-schema-reader") ||
+		strings.Contains(commands, "crd/internalserviceexports") ||
+		strings.Count(commands, "--set enableOriginTLS=true") != 1 ||
+		strings.Count(commands, "apply --server-side -f ") != 1 {
 		t.Fatalf("TLS prerequisites or capability flags missing: %s", commands)
 	}
 }

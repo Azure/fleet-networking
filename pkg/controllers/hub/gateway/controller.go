@@ -14,6 +14,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
@@ -24,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -77,8 +77,9 @@ type ProfileCleaner interface {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,resourceNames=backendtlspolicies.gateway.networking.k8s.io,verbs=get
 
 // Reconcile refreshes generation-aware Gateway and listener status.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (result ctrl.Result, reconcileErr error) {
@@ -90,6 +91,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	}()
 	var current gatewayv1.Gateway
 	if err := r.Client.Get(ctx, request.NamespacedName, &current); err != nil {
+		if apierrors.IsNotFound(err) && r.EnableOriginTLS {
+			// A prior finalization may have completed before its status patch succeeded.
+			current.Namespace, current.Name = request.Namespace, request.Name
+			now := metav1.Now()
+			current.DeletionTimestamp = &now
+			return ctrl.Result{}, r.reconcileTLSPolicies(ctx, &current)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	logger = logger.WithValues("uid", current.UID, "generation", current.Generation)
@@ -97,16 +105,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	logger.V(2).Info("Reconciling Gateway", "deleting", current.DeletionTimestamp != nil)
 	if current.DeletionTimestamp != nil {
 		// Ownership cleanup must not depend on a still-valid class or resolvable backends.
-		var projectionErr error
+		var policyErr error
 		if r.EnableOriginTLS {
-			projectionErr = r.reconcileTLSProjections(ctx)
+			policyErr = r.reconcileTLSPolicies(ctx, &current)
 		}
 		result, err := r.finalize(ctx, &current)
-		return result, errors.Join(err, projectionErr)
+		return result, errors.Join(err, policyErr)
 	}
-	var projectionErr error
+	var policyErr error
 	if r.EnableOriginTLS {
-		projectionErr = r.reconcileTLSProjections(ctx)
+		policyErr = r.reconcileTLSPolicies(ctx, &current)
 	}
 	observation, observationErr := r.observeOrigins(ctx, &current)
 	logGatewayObservation(ctx, observation, observationErr)
@@ -169,6 +177,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 		}
 		return nil
 	})
+	// ARM safety mutations must not repeat with status conflicts or depend on a successful patch.
+	evaluationErr = r.suspendPostProvisioningTLS(ctx, &current, staging, evaluationErr)
 	logPersistedGatewayStatus(ctx, persistedGateway, err)
 	if err == nil && observedGateway != nil {
 		// Events follow persisted current status, never a failed/overridden retry candidate.
@@ -177,7 +187,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	if err == nil && observedHTTPGateway != nil {
 		r.recordHTTPPreviewEvent(observedHTTPGateway, staging.http)
 	}
-	if err := errors.Join(err, observationErr, stagingErr, evaluationErr, projectionErr); err != nil {
+	if err := errors.Join(err, observationErr, stagingErr, evaluationErr, policyErr); err != nil {
 		return ctrl.Result{}, err
 	}
 	return progressRequeue(observation != nil || staging != nil), nil
@@ -240,9 +250,6 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 				resolveRoute = gatewayresolver.ResolveHTTPRouteUnindexed
 			}
 			resolved, err := resolveRoute(ctx, reader, route, attachments, secure)
-			if err == nil && secure {
-				err = validateRouteTLSProjections(ctx, reader, resolved)
-			}
 			if err != nil {
 				var resolutionErr *gatewayresolver.ResolutionError
 				if !errors.As(err, &resolutionErr) {
@@ -281,17 +288,6 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 	return candidate, nil
 }
 
-func validateRouteTLSProjections(ctx context.Context, reader client.Reader, route gatewaymodel.Route) error {
-	for _, rule := range route.Rules {
-		for _, backend := range rule.Backends {
-			if err := gatewayresolver.ValidateTLSProjection(ctx, reader, backend); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func gatewayAcceptance(gateway *gatewayv1.Gateway, class *gatewayv1.GatewayClass) metav1.Condition {
 	accepted := metav1.Condition{Type: string(gatewayv1.GatewayConditionAccepted), Status: metav1.ConditionTrue,
 		Reason: string(gatewayv1.GatewayReasonAccepted), Message: "Private Gateway configuration accepted", ObservedGeneration: gateway.Generation}
@@ -300,8 +296,8 @@ func gatewayAcceptance(gateway *gatewayv1.Gateway, class *gatewayv1.GatewayClass
 		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), "GatewayClass is not currently accepted"
 	case len(gateway.Spec.Addresses) != 0:
 		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonUnsupportedAddress), "User-supplied Gateway addresses are unsupported"
-	case gateway.Spec.Infrastructure != nil || gateway.Spec.BackendTLS != nil:
-		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), "Infrastructure and backend TLS settings are unsupported"
+	case gateway.Spec.Infrastructure != nil || gateway.Spec.TLS != nil:
+		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), "Infrastructure and Gateway spec.tls settings are unsupported"
 	}
 	return accepted
 }
@@ -374,7 +370,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&gatewayv1beta1.ReferenceGrant{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
 	if r.EnableOriginTLS {
-		builder = builder.Watches(&gatewayv1alpha3.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
+		if err := gatewayresolver.SetupTLSPolicyIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
+			return err
+		}
+		builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
 	}
 	return builder.Complete(r)
 }

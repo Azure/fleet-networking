@@ -123,65 +123,67 @@ func staleOriginBusy(origin armcdn.AFDOrigin) bool {
 
 func (p *RouteProvisioner) pruneStaleOrigin(ctx context.Context, owner GatewayOwner, graph HTTPPreviewRequests,
 	stale []armcdn.AFDOrigin) error {
-	return p.pruneStaleOriginUnderState(ctx, owner, graph, stale, armcdn.EnabledStateDisabled)
+	_, err := p.pruneStaleOriginUnderState(ctx, owner, graph, stale, armcdn.EnabledStateDisabled)
+	return err
 }
 
+// blocked reports an existing ARM operation that prevented a cleanup attempt.
 func (p *RouteProvisioner) pruneStaleOriginUnderState(ctx context.Context, owner GatewayOwner, graph HTTPPreviewRequests,
-	stale []armcdn.AFDOrigin, state armcdn.EnabledState) error {
+	stale []armcdn.AFDOrigin, state armcdn.EnabledState) (blocked bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	sort.Slice(stale, func(i, j int) bool { return strings.ToLower(*stale[i].ID) < strings.ToLower(*stale[j].ID) })
 	selected := stale[0]
 	// Do not race another ARM operation, including a deletion already in flight.
 	if staleOriginBusy(selected) {
-		return ctx.Err()
+		return true, ctx.Err()
 	}
 
 	root, group := p.backends.roots, graph.Backends.OriginGroups[0]
 	actual, err := p.backends.origins.Get(ctx, root.scope.ResourceGroup, graph.Roots.ProfileName, group.Name, *selected.Name, nil)
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if azureerrors.IsNotFound(err) {
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("reobserve stale AFD origin before cleanup: %w", err)
+		return false, fmt.Errorf("reobserve stale AFD origin before cleanup: %w", err)
 	}
 	if err := verifyOriginIdentity(*selected.ID, OriginReference{OriginGroup: group.Name, Origin: *selected.Name}, actual.AFDOrigin); err != nil {
-		return err
+		return false, err
 	}
 	if err := verifyStaleOrigin(graph.Roots, group, actual.AFDOrigin); err != nil {
-		return err
+		return false, err
 	}
 	if !matchesPrivateOrigin(staleOriginConfiguration(selected), actual.Properties) {
-		return fmt.Errorf("stale AFD origin configuration changed before cleanup")
+		return false, fmt.Errorf("stale AFD origin configuration changed before cleanup")
 	}
 	if staleOriginBusy(actual.AFDOrigin) {
-		return ctx.Err()
+		return true, ctx.Err()
 	}
 	// DELETE exposes no If-Match option; fresh reads still cannot exclude external writers.
 	_, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found || ptr.Deref(endpoint.Properties.EnabledState, "") != state {
-		return fmt.Errorf("owned AFD roots changed before stale-origin cleanup")
+		return false, fmt.Errorf("owned AFD roots changed before stale-origin cleanup")
 	}
 	ready, err := endpointReadyForHTTP(endpoint)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ready {
-		return fmt.Errorf("owned AFD roots are not configured before stale-origin cleanup")
+		return false, fmt.Errorf("owned AFD roots are not configured before stale-origin cleanup")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := p.backends.origins.BeginDelete(ctx, root.scope.ResourceGroup, graph.Roots.ProfileName, group.Name, *selected.Name, nil); err != nil &&
 		!azureerrors.IsNotFound(err) {
-		return fmt.Errorf("begin owned stale AFD origin deletion: %w", err)
+		return false, fmt.Errorf("begin owned stale AFD origin deletion: %w", err)
 	}
-	return ctx.Err()
+	return false, ctx.Err()
 }

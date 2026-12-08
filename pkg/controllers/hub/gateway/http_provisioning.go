@@ -29,8 +29,15 @@ import (
 // It revalidates uncached intent before publishing readiness; the caller persists status.
 func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewayv1.Gateway,
 	model *gatewaymodel.GlobalGateway, staging *gatewayStaging) (bool, error) {
-	if staging == nil || staging.http == nil || model == nil || gateway.UID != staging.uid ||
-		gateway.Generation != staging.generation || !reflect.DeepEqual(*model, staging.model) {
+	if staging == nil || staging.http == nil || gateway.UID != staging.uid || gateway.Generation != staging.generation {
+		return false, nil
+	}
+	if model == nil || !reflect.DeepEqual(*model, staging.model) {
+		// Revoked HTTPS intent must reach guarded suspension, not look like an unrelated result.
+		if r.EnableOriginTLS && staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
+			len(staging.model.Listeners) == 1 && staging.model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
+			return false, errProvisioningIntentChanged
+		}
 		return false, nil
 	}
 	result := staging.http
@@ -73,22 +80,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		}
 		readyMessage := "Observed complete enabled AFD Premium private HTTP configuration; Private Link approval, edge propagation and live application health are independent"
 		if len(model.Listeners) == 1 && model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
-			readyMessage = "Observed complete enabled AFD Premium private HTTPS configuration; certificate trust, edge propagation and live application health are independent"
-			seen := make(map[string]bool)
-			for _, route := range model.Routes {
-				for _, rule := range route.Rules {
-					for _, backend := range rule.Backends {
-						key := backend.Namespace + "/" + backend.Name
-						if seen[key] {
-							continue
-						}
-						seen[key] = true
-						if len(backend.ExcludedOrigins) != 0 {
-							readyMessage += fmt.Sprintf("; degraded %s: %d eligible origins, excluded members verified absent from owned origin inventory: %v; reduced capacity", key, len(backend.Origins), backend.ExcludedOrigins)
-						}
-					}
-				}
-			}
+			readyMessage = httpsReadyMessage(*model)
 		}
 		setHTTPPreviewStatus(gateway, true, readyMessage)
 		gateway.Status.Addresses = []gatewayv1.GatewayStatusAddress{{Type: ptr.To(gatewayv1.HostnameAddressType), Value: host}}
@@ -98,6 +90,57 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		setHTTPPreviewStatus(gateway, false, err.Error())
 		return false, err
 	}
+}
+
+func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *gatewayv1.Gateway,
+	staging *gatewayStaging, cause error) error {
+	if cause == nil || staging == nil || staging.err != nil || staging.http == nil ||
+		staging.http.State != frontdoor.HTTPPreviewProgrammed {
+		return cause
+	}
+	_, err := r.suspendUncertainTLS(ctx, gateway, cause)
+	return err
+}
+
+func httpsReadyMessage(model gatewaymodel.GlobalGateway) string {
+	// A byte budget also satisfies the Gateway API's 32,768-character limit.
+	const messageLimit = 32768
+	message := "Observed complete enabled AFD Premium private HTTPS configuration; certificate trust, edge propagation and live application health are independent"
+	seen := make(map[string]bool)
+	var degraded []gatewaymodel.Backend
+	excluded := 0
+	for _, route := range model.Routes {
+		for _, rule := range route.Rules {
+			for _, backend := range rule.Backends {
+				key := backend.Namespace + "/" + backend.Name
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if len(backend.ExcludedOrigins) == 0 {
+					continue
+				}
+				degraded = append(degraded, backend)
+				excluded += len(backend.ExcludedOrigins)
+			}
+		}
+	}
+	if len(degraded) == 0 {
+		return message
+	}
+	message += fmt.Sprintf("; reduced capacity: %d degraded backends, %d excluded member bindings verified absent from owned origin inventory", len(degraded), excluded)
+	omittedFormat := "; %d additional degraded backends omitted"
+	omittedBudget := len(fmt.Sprintf(omittedFormat, len(degraded)))
+	for i, backend := range degraded {
+		details := backend.ExcludedOrigins[:min(5, len(backend.ExcludedOrigins))]
+		detail := fmt.Sprintf("; degraded %s/%s: %d eligible origins, %d excluded members (showing %d): %v",
+			backend.Namespace, backend.Name, len(backend.Origins), len(backend.ExcludedOrigins), len(details), details)
+		if len(message)+len(detail)+omittedBudget > messageLimit {
+			return message + fmt.Sprintf(omittedFormat, len(degraded)-i)
+		}
+		message += detail
+	}
+	return message
 }
 
 func setHTTPPreviewStatus(gateway *gatewayv1.Gateway, ready bool, message string) {
@@ -150,8 +193,13 @@ func (r *Reconciler) suspendUnprogrammableGateway(ctx context.Context, gateway *
 		suspension: &frontdoor.EndpointSuspensionResult{}}
 	owner, err := r.unprogrammableOwner(ctx, gateway)
 	if err != nil {
-		staging.err = err
-		return staging, err
+		// Failed withdrawal revalidation must not bypass HTTPS uncertainty handling.
+		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
+		if suspended != nil {
+			return suspended, suspendErr
+		}
+		staging.err = suspendErr
+		return staging, suspendErr
 	}
 	start := time.Now()
 	*staging.suspension, staging.err = r.suspendEndpoint(ctx, owner)

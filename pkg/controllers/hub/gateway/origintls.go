@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,139 +20,186 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 
+	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
-	"go.goms.io/fleet-networking/pkg/common/origintls"
-	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
 
-type tlsProjectionIntent struct {
-	backend   gatewaymodel.Backend
-	ancestors map[client.ObjectKey]bool
-}
+const tlsPolicyTargetNotFound = "TargetNotFound"
 
-// reconcileTLSProjections uses complete current route inventory so a policy
-// belongs to its ServiceImport, never to the first referencing Gateway.
-func (r *Reconciler) reconcileTLSProjections(ctx context.Context) error {
+// reconcileTLSPolicies updates only this Gateway's status on operator-authored policies.
+func (r *Reconciler) reconcileTLSPolicies(ctx context.Context, gateway *gatewayv1.Gateway) error {
 	if r.APIReader == nil {
-		return fmt.Errorf("TLS projection requires an uncached API reader")
+		return fmt.Errorf("hub TLS policy reconciliation requires an uncached API reader")
 	}
-	var routes gatewayv1.HTTPRouteList
-	if err := r.APIReader.List(ctx, &routes); err != nil {
-		return fmt.Errorf("list TLS projection references: %w", err)
+	// Cached inventory is sufficient for status; provisioning reauthorizes uncached.
+	routes, err := gatewayresolver.DependentRoutes(ctx, r.Client, gateway)
+	if err != nil {
+		return err
 	}
-	desired := make(map[client.ObjectKey]*tlsProjectionIntent)
-	gateways := make(map[client.ObjectKey]*gatewayv1.Gateway)
+	gatewayKey := client.ObjectKeyFromObject(gateway)
+	var previous gatewayv1.BackendTLSPolicyList
+	// Detached routes and retargeted policies still need their old ancestor removed.
+	if err := r.Client.List(ctx, &previous, client.MatchingFields{
+		gatewayresolver.TLSPolicyAncestorField: gatewayKey.String(),
+	}); err != nil {
+		return err
+	}
+	policies := make(map[client.ObjectKey]*gatewayv1.BackendTLSPolicy)
+	for i := range previous.Items {
+		policy := &previous.Items[i]
+		policies[client.ObjectKeyFromObject(policy)] = policy
+	}
+	desired := make(map[client.ObjectKey]*metav1.Condition)
+	seenTargets := make(map[client.ObjectKey]bool)
 	classes := make(map[string]*gatewayv1.GatewayClass)
-	var failures []error
-	for i := range routes.Items {
-		route := &routes.Items[i]
+	namespaces := make(map[string]*corev1.Namespace)
+	for i := range routes {
+		route := &routes[i]
 		if route.DeletionTimestamp != nil || len(route.Spec.Hostnames) != 0 || gatewayresolver.ValidateHTTPRoute(route) != nil {
 			continue
 		}
-		ancestors, err := r.tlsProjectionAncestors(ctx, route, gateways, classes)
+		attached, err := r.tlsPolicyAttached(ctx, gateway, route, classes, namespaces)
 		if err != nil {
 			return err
 		}
-		if len(ancestors) == 0 {
+		if !attached {
 			continue
 		}
 		for _, rule := range route.Spec.Rules {
-			rootOnly := true
-			for _, match := range rule.Matches {
-				if match.Path != nil && (ptr.Deref(match.Path.Type, gatewayv1.PathMatchPathPrefix) != gatewayv1.PathMatchPathPrefix || ptr.Deref(match.Path.Value, "/") != "/") {
-					rootOnly = false
-				}
-			}
-			if !rootOnly {
+			ref := rule.BackendRefs[0]
+			if gatewayresolver.AuthorizeBackendReference(route.Namespace, ref) != nil {
 				continue
 			}
-			backend, err := gatewayresolver.ResolveBackendUnindexed(ctx, r.APIReader, route.Namespace, rule.BackendRefs[0], true)
+			target := client.ObjectKey{Namespace: route.Namespace, Name: string(ref.Name)}
+			if seenTargets[target] {
+				continue
+			}
+			seenTargets[target] = true
+			var inventory gatewayv1.BackendTLSPolicyList
+			if err := r.Client.List(ctx, &inventory, client.MatchingFields{
+				gatewayresolver.TLSPolicyTargetField: target.String(),
+			}); err != nil {
+				return err
+			}
+			if len(inventory.Items) == 0 {
+				continue
+			}
+			condition, err := r.tlsPolicyCondition(ctx, target, inventory.Items)
 			if err != nil {
-				var resolution *gatewayresolver.ResolutionError
-				if !errors.As(err, &resolution) {
-					return err
-				}
-				continue
+				return err
 			}
-			key := client.ObjectKey{Namespace: backend.Namespace, Name: backend.Name}
-			intent := desired[key]
-			if intent == nil {
-				intent = &tlsProjectionIntent{backend: backend, ancestors: make(map[client.ObjectKey]bool)}
-				desired[key] = intent
-			}
-			if intent.backend.TLSProvenance != backend.TLSProvenance || intent.backend.TLSHostname != backend.TLSHostname {
-				return fmt.Errorf("TLS backend source set changed during projection inventory")
-			}
-			for _, ancestor := range ancestors {
-				intent.ancestors[ancestor] = true
+			for j := range inventory.Items {
+				policy := &inventory.Items[j]
+				key := client.ObjectKeyFromObject(policy)
+				policies[key] = policy
+				wanted := condition
+				wanted.ObservedGeneration = policy.Generation
+				desired[key] = &wanted
 			}
 		}
 	}
-	// Narrow cleanup to Fleet-labelled policies, then verify target UID ownership.
-	var existing gatewayv1alpha3.BackendTLSPolicyList
-	if err := r.APIReader.List(ctx, &existing, client.MatchingLabels{origintls.ProjectionLabel: "true"}); err != nil {
-		return err
-	}
-	for i := range existing.Items {
-		policy := &existing.Items[i]
-		if len(policy.OwnerReferences) != 1 {
-			continue
-		}
-		owner := policy.OwnerReferences[0]
-		key := client.ObjectKey{Namespace: policy.Namespace, Name: owner.Name}
-		if desired[key] != nil {
-			continue
-		}
-		backend := gatewaymodel.Backend{Namespace: policy.Namespace, Name: owner.Name, TargetUID: string(owner.UID)}
-		if !gatewayresolver.OwnsTLSProjection(policy, backend) {
-			continue
-		}
-		if err := r.Client.Delete(ctx, policy, client.Preconditions{UID: &policy.UID, ResourceVersion: &policy.ResourceVersion}); client.IgnoreNotFound(err) != nil {
-			failures = append(failures, err)
-		}
-	}
-	keys := make([]client.ObjectKey, 0, len(desired))
-	for key := range desired {
+	keys := make([]client.ObjectKey, 0, len(policies))
+	for key := range policies {
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 	for _, key := range keys {
-		if err := r.ensureTLSProjection(ctx, desired[key]); err != nil {
-			failures = append(failures, err)
+		if err := r.reconcileTLSPolicyAncestor(ctx, gatewayKey, policies[key], desired[key]); err != nil {
+			return err
 		}
 	}
-	return errors.Join(failures...)
+	return nil
 }
 
-func (r *Reconciler) tlsProjectionAncestors(ctx context.Context, route *gatewayv1.HTTPRoute,
-	gateways map[client.ObjectKey]*gatewayv1.Gateway, classes map[string]*gatewayv1.GatewayClass) ([]client.ObjectKey, error) {
-	ancestors := make([]client.ObjectKey, 0, len(route.Spec.ParentRefs))
+// reconcileTLSPolicyAncestor removes only this Gateway's entry when wanted is nil.
+func (r *Reconciler) reconcileTLSPolicyAncestor(ctx context.Context, gatewayKey client.ObjectKey,
+	policy *gatewayv1.BackendTLSPolicy, wanted *metav1.Condition) error {
+	if policy.DeletionTimestamp != nil {
+		return nil
+	}
+	before := policy.DeepCopy()
+	var ancestors []gatewayv1.PolicyAncestorStatus
+	var oldConditions []metav1.Condition
+	// Preserve entry order so shared Gateways do not cause reorder-only status patches.
+	position := -1
+	for _, ancestor := range policy.Status.Ancestors {
+		key, recognized := gatewayresolver.GatewayParentKey(policy.Namespace, ancestor.AncestorRef)
+		if ancestor.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName) ||
+			!recognized || key != gatewayKey {
+			ancestors = append(ancestors, ancestor)
+		} else {
+			oldConditions = ancestor.Conditions
+			if position == -1 {
+				position = len(ancestors)
+			}
+		}
+	}
+	if wanted != nil {
+		if len(ancestors) >= 16 {
+			return fmt.Errorf("hub TLS policy %s exceeds Gateway API ancestor capacity", client.ObjectKeyFromObject(policy))
+		}
+		status := gatewayv1.PolicyAncestorStatus{
+			AncestorRef: gatewayv1.ParentReference{Group: ptr.To(gatewayv1.Group(gatewayv1.GroupName)), Kind: ptr.To(gatewayv1.Kind("Gateway")),
+				Namespace: ptr.To(gatewayv1.Namespace(gatewayKey.Namespace)), Name: gatewayv1.ObjectName(gatewayKey.Name)},
+			ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName),
+			Conditions:     oldConditions,
+		}
+		meta.SetStatusCondition(&status.Conditions, *wanted)
+		if position == -1 {
+			position = len(ancestors)
+		}
+		ancestors = slices.Insert(ancestors, position, status)
+	}
+	policy.Status.Ancestors = ancestors
+	if !reflect.DeepEqual(before.Status, policy.Status) {
+		return r.Client.Status().Patch(ctx, policy, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	}
+	return nil
+}
+
+func (r *Reconciler) tlsPolicyCondition(ctx context.Context, key client.ObjectKey, inventory []gatewayv1.BackendTLSPolicy) (metav1.Condition, error) {
+	_, resolutionErr := gatewayresolver.SelectTLSPolicy(inventory, key.Namespace, key.Name)
+	var resolution *gatewayresolver.ResolutionError
+	if resolutionErr != nil && !errors.As(resolutionErr, &resolution) {
+		return metav1.Condition{}, resolutionErr
+	}
+	var target fleetnetv1alpha1.ServiceImport
+	if err := r.APIReader.Get(ctx, key, &target); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return metav1.Condition{}, fmt.Errorf("read hub TLS policy target: %w", err)
+		}
+		if resolutionErr == nil {
+			resolution = &gatewayresolver.ResolutionError{Reason: tlsPolicyTargetNotFound, Message: "target ServiceImport does not exist"}
+		}
+	}
+	condition := metav1.Condition{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted",
+		Message: "Hub TLS configuration accepted; certificate trust and traffic are verified independently"}
+	if resolution != nil {
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Invalid", resolution.Error()
+		switch resolution.Reason {
+		case tlsPolicyTargetNotFound:
+			condition.Reason = tlsPolicyTargetNotFound
+		case "ConflictingTLSPolicies":
+			condition.Reason = "Conflicted"
+		}
+	}
+	return condition, nil
+}
+
+func (r *Reconciler) tlsPolicyAttached(ctx context.Context, gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute,
+	classes map[string]*gatewayv1.GatewayClass, namespaces map[string]*corev1.Namespace) (bool, error) {
 	for _, parent := range route.Spec.ParentRefs {
 		key, recognized := gatewayresolver.GatewayParentKey(route.Namespace, parent)
-		if !recognized {
+		if !recognized || key != client.ObjectKeyFromObject(gateway) {
 			continue
 		}
-		gateway, seen := gateways[key]
-		if !seen {
-			gateway = &gatewayv1.Gateway{}
-			if err := r.APIReader.Get(ctx, key, gateway); err != nil {
-				if apierrors.IsNotFound(err) {
-					gateways[key] = nil
-					continue
-				}
-				return nil, err
-			}
-			gateways[key] = gateway
-		}
-		if gateway == nil || gateway.DeletionTimestamp != nil || len(gateway.Spec.Listeners) != 1 ||
+		if gateway.DeletionTimestamp != nil || len(gateway.Spec.Listeners) != 1 ||
 			gateway.Spec.Listeners[0].Protocol != gatewayv1.HTTPSProtocolType ||
-			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], true) != nil ||
-			len(gateway.Spec.Addresses) != 0 || gateway.Spec.Infrastructure != nil || gateway.Spec.BackendTLS != nil {
+			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], gateway.Spec.TLS, true) != nil ||
+			len(gateway.Spec.Addresses) != 0 || gateway.Spec.Infrastructure != nil {
 			continue
 		}
 		config, err := annotations.ParseGatewayConfig(gateway.Annotations)
@@ -167,83 +215,25 @@ func (r *Reconciler) tlsProjectionAncestors(ctx context.Context, route *gatewayv
 					classes[classKey] = nil
 					continue
 				}
-				return nil, err
+				return false, err
 			}
 			classes[classKey] = class
 		}
 		if class == nil || class.Spec.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName) || !gatewayClassAccepted(class) {
 			continue
 		}
-		var namespace corev1.Namespace
-		if err := r.APIReader.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
-			return nil, err
+		namespace, seen := namespaces[route.Namespace]
+		if !seen {
+			namespace = &corev1.Namespace{}
+			if err := r.APIReader.Get(ctx, client.ObjectKey{Name: route.Namespace}, namespace); err != nil {
+				return false, err
+			}
+			namespaces[route.Namespace] = namespace
 		}
 		attachments, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespace.Labels, true)
-		if err != nil || len(attachments) == 0 {
-			continue
-		}
-		ancestors = append(ancestors, key)
-	}
-	return ancestors, nil
-}
-
-func (r *Reconciler) ensureTLSProjection(ctx context.Context, intent *tlsProjectionIntent) error {
-	expected := gatewayresolver.TLSProjection(intent.backend)
-	var actual gatewayv1alpha3.BackendTLSPolicy
-	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(expected), &actual)
-	if apierrors.IsNotFound(err) {
-		return r.Client.Create(ctx, expected)
-	}
-	if err != nil {
-		return err
-	}
-	if !gatewayresolver.OwnsTLSProjection(&actual, intent.backend) || actual.DeletionTimestamp != nil {
-		return fmt.Errorf("refusing to adopt foreign or deleting hub TLS policy %s", client.ObjectKeyFromObject(&actual))
-	}
-	before := actual.DeepCopy()
-	actual.Spec = expected.Spec
-	if actual.Annotations == nil {
-		actual.Annotations = make(map[string]string)
-	}
-	actual.Annotations[origintls.ProvenanceAnnotation] = intent.backend.TLSProvenance
-	if !reflect.DeepEqual(before.Spec, actual.Spec) || !reflect.DeepEqual(before.Annotations, actual.Annotations) {
-		return r.Client.Patch(ctx, &actual, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	}
-	if err := gatewayresolver.ValidateTLSProjection(ctx, r.APIReader, intent.backend); err != nil {
-		return err
-	}
-	before = actual.DeepCopy()
-	ancestors := make([]gatewayv1alpha2.PolicyAncestorStatus, 0, len(actual.Status.Ancestors)+len(intent.ancestors))
-	for _, ancestor := range actual.Status.Ancestors {
-		if ancestor.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName) {
-			ancestors = append(ancestors, ancestor)
+		if err == nil && len(attachments) != 0 {
+			return true, nil
 		}
 	}
-	keys := make([]client.ObjectKey, 0, len(intent.ancestors))
-	for key := range intent.ancestors {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
-	if len(ancestors)+len(keys) > 16 {
-		return fmt.Errorf("hub TLS policy exceeds Gateway API ancestor capacity")
-	}
-	for _, key := range keys {
-		status := gatewayv1alpha2.PolicyAncestorStatus{
-			AncestorRef:    gatewayv1.ParentReference{Group: ptr.To(gatewayv1.Group(gatewayv1.GroupName)), Kind: ptr.To(gatewayv1.Kind("Gateway")), Namespace: ptr.To(gatewayv1.Namespace(key.Namespace)), Name: gatewayv1.ObjectName(key.Name)},
-			ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName),
-		}
-		for _, old := range actual.Status.Ancestors {
-			if old.ControllerName == status.ControllerName && reflect.DeepEqual(old.AncestorRef, status.AncestorRef) {
-				status.Conditions = old.Conditions
-			}
-		}
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted",
-			Message: "Current member TLS intent agrees; certificate trust and traffic are verified independently", ObservedGeneration: actual.Generation})
-		ancestors = append(ancestors, status)
-	}
-	actual.Status.Ancestors = ancestors
-	if reflect.DeepEqual(before.Status, actual.Status) {
-		return nil
-	}
-	return r.Client.Status().Patch(ctx, &actual, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	return false, nil
 }

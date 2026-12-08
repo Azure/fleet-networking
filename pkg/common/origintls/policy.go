@@ -9,28 +9,21 @@ package origintls
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 const (
-	ExportAnnotation         = "networking.fleet.azure.com/export-to-fleet"
-	ExportAnnotationValue    = "true"
 	DefaultCertificateOption = "networking.fleet.azure.com/afd-default-certificate"
-	ProjectionLabel          = "networking.fleet.azure.com/origin-tls-projection"
-	ProvenanceAnnotation     = "networking.fleet.azure.com/origin-tls-provenance"
-	Heartbeat                = time.Minute
-	MaxAge                   = 5 * time.Minute
 )
 
 // Validate checks trust and exact SNI intent without reading any certificate.
-func Validate(policy *gatewayv1alpha3.BackendTLSPolicy) error {
+func Validate(policy *gatewayv1.BackendTLSPolicy) error {
 	spec := policy.Spec
 	if policy.DeletionTimestamp != nil || len(spec.TargetRefs) != 1 || spec.TargetRefs[0].SectionName != nil ||
 		len(spec.Options) != 0 || len(spec.Validation.CACertificateRefs) != 0 || len(spec.Validation.SubjectAltNames) != 0 ||
-		spec.Validation.WellKnownCACertificates == nil || *spec.Validation.WellKnownCACertificates != gatewayv1alpha3.WellKnownCACertificatesSystem {
+		spec.Validation.WellKnownCACertificates == nil || *spec.Validation.WellKnownCACertificates != gatewayv1.WellKnownCACertificatesSystem {
 		return fmt.Errorf("requires one whole-resource target, System trust and no custom CA, SAN or TLS options")
 	}
 	return ValidateHostname(string(spec.Validation.Hostname))

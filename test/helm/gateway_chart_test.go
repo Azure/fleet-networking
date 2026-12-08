@@ -167,6 +167,9 @@ func TestGatewayChartEnabled(t *testing.T) {
 				"gateway.networking.k8s.io/gateways/finalizers":       {verbUpdate},
 				"networking.fleet.azure.com/serviceimports":           {verbGet, verbList, verbWatch},
 				"networking.fleet.azure.com/internalserviceexports":   {verbGet, verbList, verbWatch},
+				"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},
+				"gateway.networking.k8s.io/backendtlspolicies/status": {verbGet, verbUpdate, verbPatch},
+				"apiextensions.k8s.io/customresourcedefinitions":      {verbGet},
 				"/namespaces":          {verbGet, verbList, verbWatch},
 				"/events":              {verbCreate, verbPatch},
 				"events.k8s.io/events": {verbCreate, verbPatch},
@@ -194,7 +197,6 @@ func TestGatewayChartRejectsInvalidConfiguration(t *testing.T) {
 		{"missing class name", true, []string{helmSetStringFlag, "gatewayClass.name="}, "gatewayClass.name"},
 		{"missing existing account", false, []string{helmSetFlag, "serviceAccount.create=false"}, "serviceAccount.name"},
 		{"string feature flag", false, []string{helmSetStringFlag, "afd.enabled=false"}, "afd.enabled"},
-		{"origin TLS without provisioning", false, []string{helmSetFlag, "enableOriginTLS=true"}, "enableOriginTLS requires afd.enabled"},
 		{"string origin TLS flag", false, []string{helmSetStringFlag, "enableOriginTLS=false"}, "enableOriginTLS"},
 		{"string leader flag", false, []string{helmSetStringFlag, "leaderElection=false"}, "leaderElection"},
 		{"string class flag", false, []string{helmSetStringFlag, "gatewayClass.create=false"}, "gatewayClass.create"},
@@ -434,7 +436,11 @@ func assertRules(t *testing.T, rules []rbacv1.PolicyRule, want map[string][]stri
 	t.Helper()
 	got := make(map[string][]string)
 	for _, rule := range rules {
-		if len(rule.NonResourceURLs) != 0 || len(rule.ResourceNames) != 0 {
+		scopedPolicyCRD := reflect.DeepEqual(rule.APIGroups, []string{"apiextensions.k8s.io"}) &&
+			reflect.DeepEqual(rule.Resources, []string{"customresourcedefinitions"}) &&
+			reflect.DeepEqual(rule.ResourceNames, []string{"backendtlspolicies.gateway.networking.k8s.io"}) &&
+			reflect.DeepEqual(rule.Verbs, []string{verbGet})
+		if len(rule.NonResourceURLs) != 0 || (len(rule.ResourceNames) != 0 && !scopedPolicyCRD) {
 			t.Fatal("unexpected nonresource or name-specific RBAC")
 		}
 		for _, group := range rule.APIGroups {

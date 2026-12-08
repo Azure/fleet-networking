@@ -21,7 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -30,10 +29,19 @@ import (
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
 
+type fixtureFieldIndexer struct {
+	builder *fake.ClientBuilder
+}
+
+func (i fixtureFieldIndexer) IndexField(_ context.Context, object client.Object, field string, extract client.IndexerFunc) error {
+	i.builder.WithIndex(object, field, extract)
+	return nil
+}
+
 func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gateway, *gatewayv1.HTTPRoute, *fleetnetv1alpha1.ServiceImport) {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, install := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1.Install, gatewayv1beta1.Install, gatewayv1alpha3.Install, fleetnetv1alpha1.AddToScheme} {
+	for _, install := range []func(*runtime.Scheme) error{corev1.AddToScheme, gatewayv1.Install, gatewayv1beta1.Install, fleetnetv1alpha1.AddToScheme} {
 		if err := install(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -70,8 +78,8 @@ func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gatewa
 			}}},
 		})
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&gatewayv1.Gateway{}, &gatewayv1.HTTPRoute{}, &gatewayv1.GatewayClass{}, &gatewayv1alpha3.BackendTLSPolicy{}, &fleetnetv1alpha1.ServiceImport{}, &fleetnetv1alpha1.InternalServiceExport{}).
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&gatewayv1.Gateway{}, &gatewayv1.HTTPRoute{}, &gatewayv1.GatewayClass{}, &gatewayv1.BackendTLSPolicy{}, &fleetnetv1alpha1.ServiceImport{}, &fleetnetv1alpha1.InternalServiceExport{}).
 		WithIndex(&gatewayv1.Gateway{}, gatewayresolver.GatewayClassField, func(o client.Object) []string { return []string{string(o.(*gatewayv1.Gateway).Spec.GatewayClassName)} }).
 		WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteGatewayField, func(o client.Object) []string {
 			route := o.(*gatewayv1.HTTPRoute)
@@ -86,7 +94,11 @@ func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gatewa
 		WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteServiceImportField, func(client.Object) []string { return []string{"store/api"} }).
 		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, gatewayresolver.ExportServiceField, func(o client.Object) []string {
 			return []string{o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName}
-		}).Build()
+		})
+	if err := gatewayresolver.SetupTLSPolicyIndexes(context.Background(), fixtureFieldIndexer{builder: builder}); err != nil {
+		t.Fatal(err)
+	}
+	c := builder.Build()
 	return c, gateway, route, service
 }
 
@@ -199,7 +211,7 @@ func TestGatewayPreflightsSharedPrivateLinkPorts(t *testing.T) {
 			}
 			rule := route.Spec.Rules[0].DeepCopy()
 			rule.BackendRefs[0].Name = otherName
-			rule.BackendRefs[0].Port = ptr.To(gatewayv1.PortNumber(tt.port))
+			rule.BackendRefs[0].Port = ptr.To(tt.port)
 			route.Spec.Rules = append(route.Spec.Rules, *rule)
 			if err := c.Update(ctx, route); err != nil {
 				t.Fatal(err)

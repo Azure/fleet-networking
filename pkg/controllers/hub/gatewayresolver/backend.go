@@ -7,12 +7,9 @@ Licensed under the MIT license.
 package gatewayresolver
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -25,7 +22,6 @@ import (
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/hubconfig"
-	"go.goms.io/fleet-networking/pkg/common/origintls"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 )
 
@@ -65,7 +61,6 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 		backend.TargetUID = string(service.UID)
 		backend.HealthProbe = gatewaymodel.HTTPSHealthProbe()
 	}
-	var provenance []string
 	clusterNames := make([]string, 0, len(exportsByCluster))
 	for cluster := range exportsByCluster {
 		clusterNames = append(clusterNames, cluster)
@@ -79,16 +74,6 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 			}
 			// Export deletion and ServiceImport aggregation are not atomic.
 			continue
-		}
-		if secure {
-			binding, eligible, err := resolveMemberTLS(&backend, export)
-			if err != nil {
-				return gatewaymodel.Backend{}, err
-			}
-			provenance = append(provenance, binding)
-			if !eligible {
-				continue
-			}
 		}
 		origin, err := resolveExportOrigin(namespace, service, export)
 		if err != nil {
@@ -108,9 +93,6 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 	}
 	if len(backend.Origins) == 0 {
 		return resolutionFailure("BackendUnavailable", true, "ServiceImport has no ready private origin from an active member")
-	}
-	if secure {
-		backend.TLSProvenance = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q", provenance))))
 	}
 	return backend, nil
 }
@@ -140,7 +122,7 @@ func resolveBackendReference(routeNamespace string, ref gatewayv1.HTTPBackendRef
 		return resolutionFailure("UnsupportedTopology", true, "headless ServiceImports are not supported")
 	}
 	return gatewaymodel.Backend{
-		Namespace: namespace, Name: service.Name, Port: int32(*ref.Port),
+		Namespace: namespace, Name: service.Name, Port: *ref.Port,
 		RouteWeight: weight, HealthProbe: gatewaymodel.HTTPPreviewHealthProbe(),
 	}, nil
 }
@@ -161,32 +143,6 @@ func validateTLSInventory(namespace string, service *fleetnetv1alpha1.ServiceImp
 	return nil
 }
 
-func resolveMemberTLS(backend *gatewaymodel.Backend, export *fleetnetv1alpha1.InternalServiceExport) (string, bool, error) {
-	source := export.Spec.ServiceReference
-	cluster := source.ClusterID
-	// Establish source identity before attributing a policy failure to a member.
-	if export.Namespace != fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster) || source.UID == "" ||
-		source.NamespacedName != backend.Namespace+"/"+backend.Name {
-		return "", false, newResolutionError("InvalidExport", true, "TLS inventory has unverifiable member provenance")
-	}
-	if reason := tlsExclusion(export, time.Now()); reason != "" {
-		backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: reason})
-		return cluster + ":" + string(source.UID) + ":" + reason, false, nil
-	}
-	tls := export.Spec.OriginTLS
-	if backend.TLSHostname != "" && backend.TLSHostname != tls.Hostname {
-		return "", false, newResolutionError("ConflictingTLSIdentity", true, "valid member TLS identities disagree; no majority selection is permitted")
-	}
-	backend.TLSHostname = tls.Hostname
-	binding, err := json.Marshal(tls.Policy)
-	if err != nil {
-		return "", false, err
-	}
-	return cluster + ":" + string(source.UID) + ":" + tls.Hostname + ":" + string(binding), true, nil
-}
-
-const invalidTLSObservation = "InvalidTLSObservation"
-
 func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.ServicePort, originTLS ...bool) error {
 	if number == nil || *number < 1 || *number > 65535 {
 		return newResolutionError("PortNotFound", false, "a valid ServiceImport backend port is required")
@@ -195,7 +151,7 @@ func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.Ser
 	var exists bool
 	for i := range ports {
 		port := &ports[i]
-		if port.Port != int32(*number) {
+		if port.Port != *number {
 			continue
 		}
 		exists = true
@@ -218,35 +174,6 @@ func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.Ser
 		return newResolutionError("UnsupportedProtocol", false, "the HTTP preview requires a TCP port with absent or http appProtocol")
 	}
 	return nil
-}
-
-func tlsExclusion(export *fleetnetv1alpha1.InternalServiceExport, now time.Time) string {
-	tls := export.Spec.OriginTLS
-	if tls == nil {
-		return "PolicyMissing"
-	}
-	if !tls.Ready {
-		switch tls.Reason {
-		case "PolicyMissing", "DuplicatePolicies", "PolicyNotExported", "UnsupportedPolicy", "PolicyReadFailed":
-			return tls.Reason
-		default:
-			return invalidTLSObservation
-		}
-	}
-	observedAt, err := origintls.ObservedAt(export)
-	if err != nil {
-		return invalidTLSObservation
-	}
-	if observedAt.IsZero() || now.Sub(observedAt) > origintls.MaxAge || observedAt.After(now.Add(time.Minute)) {
-		return "StaleTLSObservation"
-	}
-	policy := tls.Policy
-	if tls.ServiceUID != string(export.Spec.ServiceReference.UID) || policy == nil || policy.Namespace != export.Spec.ServiceReference.Namespace ||
-		policy.Name == "" || policy.UID == "" || policy.ResourceVersion == "" || policy.Generation < 1 ||
-		policy.ExportToFleet != origintls.ExportAnnotationValue || tls.Trust != "System" || origintls.ValidateHostname(tls.Hostname) != nil {
-		return invalidTLSObservation
-	}
-	return ""
 }
 
 func selectBackendExports(namespace string, service *fleetnetv1alpha1.ServiceImport,

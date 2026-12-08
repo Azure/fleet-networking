@@ -622,3 +622,33 @@ func TestGatewayGrantLookupFailureCannotBlockNamespaceDenial(t *testing.T) {
 		t.Fatalf("grant lookup failure blocked namespace denial: %v, provider=%#v", err, stager)
 	}
 }
+
+func TestTLSInventoryErrorPreservesStagedReferenceDenial(t *testing.T) {
+	c, gateway, route, _ := referenceWithdrawalFixture(t)
+	unknown := route.DeepCopy()
+	unknown.Namespace, unknown.UID = "unreadable", "unreadable-route"
+	failure := errors.New("route namespace unavailable")
+	reader := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if routes, ok := list.(*gatewayv1.HTTPRouteList); ok {
+				routes.Items = []gatewayv1.HTTPRoute{*unknown, *route}
+				return nil
+			}
+			return cl.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+			if _, namespace := object.(*corev1.Namespace); namespace && key.Name == unknown.Namespace {
+				return failure
+			}
+			return cl.Get(ctx, key, object, opts...)
+		},
+	})
+	provider := &fakeHTTPProvisioner{}
+	r := &Reconciler{Client: c, APIReader: reader, EnableOriginTLS: true,
+		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}
+	staging, err := r.stageGraph(context.Background(), gateway)
+	if !errors.Is(err, failure) || staging == nil || staging.denial == nil ||
+		provider.withdrawals != 1 || provider.calls != 0 {
+		t.Fatalf("inventory error replaced confirmed denial staging: staging=%+v err=%v provider=%+v", staging, err, provider)
+	}
+}

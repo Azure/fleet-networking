@@ -28,14 +28,11 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha2 "sigs.k8s.io/gateway-api/apis/v1alpha2"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 
+	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/origintls"
 	"go.goms.io/fleet-networking/pkg/common/uniquename"
-	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
-	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 	"go.goms.io/fleet-networking/test/e2e/framework"
 	tlsfixture "go.goms.io/fleet-networking/test/fixtures/origintls"
@@ -45,7 +42,7 @@ import (
 var privateHTTPSServer string
 
 var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https-proof"), func() {
-	It("proves both TLS hops, probes, member-local revocation, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
+	It("proves both TLS hops, probes, hub-policy withdrawal, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
 		if os.Getenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF") != "true" {
 			Skip("Explicit live authorization and ENABLE_AFD_PRIVATE_HTTPS_PROOF=true are required")
 		}
@@ -74,7 +71,7 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		}, NodeTimeout(time.Minute))
 		gateway := framework.Gateway(service.Namespace, "private-https", class.Name, "", nil)
 		gateway.Spec.Listeners = []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
-			TLS: &gatewayv1.GatewayTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
+			TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
 				gatewayv1.AnnotationKey(origintls.DefaultCertificateOption): "true",
 			}}}}
 		Expect(hubCluster.Client().Create(ctx, gateway)).To(Succeed())
@@ -133,13 +130,16 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			members[member.Name()] = true
 		}
 		httpClient := privateHTTPClient()
+		DeferCleanup(httpClient.CloseIdleConnections)
+		seen := make(map[string]bool)
 		checkTraffic := func(ctx context.Context, expected map[string]bool) error {
 			nonce := uniquename.RandomLowerCaseAlphabeticString(24)
 			reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+"/", nonce)
 			if err != nil {
 				return err
 			}
-			if _, err := validatePrivateHTTPResponse(reply, service.Namespace, nonce, published, expected); err != nil {
+			member, err := validatePrivateHTTPResponse(reply, service.Namespace, nonce, published, expected)
+			if err != nil {
 				return err
 			}
 			var tls struct{ SNI, Protocol string }
@@ -148,6 +148,13 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			}
 			if tls.SNI != hostname || (tls.Protocol != "TLSv1.2" && tls.Protocol != "TLSv1.3") {
 				return fmt.Errorf("application did not observe the selected SNI over TLS")
+			}
+			if !seen[member] {
+				AddReportEntry("private HTTPS response "+member, string(reply.Body))
+				seen[member] = true
+			}
+			if len(seen) != len(expected) {
+				return fmt.Errorf("only %d of %d eligible members answered over HTTPS", len(seen), len(expected))
 			}
 			return nil
 		}
@@ -163,50 +170,20 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			return validatePrivateHTTPBlocked(reply, service.Namespace)
 		}, privateHTTPTrafficTimeout, privateHTTPPoll).Should(Succeed(), "HTTP must neither deliver the application nor redirect")
 
-		By("revoking only one member's export marker without changing policy generation")
-		excluded := memberClusters[0]
-		var policy gatewayv1alpha3.BackendTLSPolicy
+		By("deleting the operator-authored hub TLS policy and requiring global withdrawal")
+		var policy gatewayv1.BackendTLSPolicy
 		policyKey := client.ObjectKey{Namespace: service.Namespace, Name: service.Name + "-tls"}
-		Expect(excluded.Client().Get(ctx, policyKey, &policy)).To(Succeed())
-		generation := policy.Generation
-		delete(policy.Annotations, origintls.ExportAnnotation)
-		Expect(excluded.Client().Update(ctx, &policy)).To(Succeed())
-		Expect(policy.Generation).To(Equal(generation))
-		delete(members, excluded.Name())
-		checkIsolation := func(ctx context.Context) error {
-			updated, err := resolvePrivateHTTPSModel(ctx, gateway, route)
-			if err != nil {
-				return err
-			}
-			backend := updated.Routes[0].Rules[0].Backends[0]
-			if len(backend.Origins) != len(memberClusters)-1 || len(backend.ExcludedOrigins) != 1 {
-				return fmt.Errorf("member-local TLS revocation is not observed")
-			}
-			if _, err := verifier.VerifyEnabledHTTPPreview(ctx, owner, updated); err != nil {
-				return err
-			}
-			return checkTraffic(ctx, members)
-		}
-		var isolated privateHTTPStabilityWindow
-		waitPrivateHTTPPhase(ctx, "HTTPS isolated member absence", func(ctx context.Context) error {
-			err := checkIsolation(ctx)
-			return isolated.observe(time.Now(), err)
-		})
-		By("requiring global withdrawal once every member is ineligible")
-		for _, member := range memberClusters[1:] {
-			var policy gatewayv1alpha3.BackendTLSPolicy
-			Expect(member.Client().Get(ctx, policyKey, &policy)).To(Succeed())
-			delete(policy.Annotations, origintls.ExportAnnotation)
-			Expect(member.Client().Update(ctx, &policy)).To(Succeed())
-		}
+		Expect(hubCluster.Client().Get(ctx, policyKey, &policy)).To(Succeed())
+		Expect(policy.OwnerReferences).To(BeEmpty(), "operator policy must never become controller-owned")
+		Expect(hubCluster.Client().Delete(ctx, &policy, client.Preconditions{UID: &policy.UID})).To(Succeed())
 		var blocked privateHTTPStabilityWindow
 		waitPrivateHTTPPhase(ctx, "HTTPS withdrawal", func(ctx context.Context) error {
 			var current gatewayv1.Gateway
 			if err := hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
-				return err
+				return blocked.observe(time.Now(), err)
 			}
 			if _, err := privateHTTPGatewayState(&current, false, 1); err != nil {
-				return err
+				return blocked.observe(time.Now(), err)
 			}
 			reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+"/", uniquename.RandomLowerCaseAlphabeticString(24))
 			if err == nil {
@@ -263,29 +240,17 @@ func createPrivateHTTPSWorkload(ctx context.Context, fixture tlsfixture.Config) 
 		Expect(fixture.Configure(deployment)).To(Succeed())
 		Expect(member.Client().Create(ctx, deployment)).To(Succeed())
 		Expect(member.Client().Create(ctx, service.DeepCopy())).To(Succeed())
-		policy := &gatewayv1alpha3.BackendTLSPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: service.Name + "-tls",
-			Annotations: map[string]string{origintls.ExportAnnotation: "true"}},
-			Spec: gatewayv1alpha3.BackendTLSPolicySpec{
-				TargetRefs: []gatewayv1alpha2.LocalPolicyTargetReferenceWithSectionName{{LocalPolicyTargetReference: gatewayv1alpha2.LocalPolicyTargetReference{Group: "", Kind: "Service", Name: gatewayv1.ObjectName(service.Name)}}},
-				Validation: gatewayv1alpha3.BackendTLSPolicyValidation{Hostname: gatewayv1.PreciseHostname(fixture.Hostname), WellKnownCACertificates: ptr.To(gatewayv1alpha3.WellKnownCACertificatesSystem)},
-			}}
-		Expect(member.Client().Create(ctx, policy)).To(Succeed())
 		Expect(member.Client().Create(ctx, framework.ServiceExport(service.Namespace, service.Name))).To(Succeed())
 	}
+	policy := &gatewayv1.BackendTLSPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: service.Name + "-tls"},
+		Spec: gatewayv1.BackendTLSPolicySpec{
+			TargetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{{LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{
+				Group: gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group), Kind: "ServiceImport", Name: gatewayv1.ObjectName(service.Name)}}},
+			Validation: gatewayv1.BackendTLSPolicyValidation{Hostname: gatewayv1.PreciseHostname(fixture.Hostname),
+				WellKnownCACertificates: ptr.To(gatewayv1.WellKnownCACertificatesSystem)},
+		}}
+	Expect(hubCluster.Client().Create(ctx, policy)).To(Succeed())
 	return service
-}
-
-func resolvePrivateHTTPSModel(ctx context.Context, gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute) (gatewaymodel.GlobalGateway, error) {
-	attachments, err := gatewayresolver.ResolveAttachments(gateway, route, route.Spec.ParentRefs[0], nil, true)
-	if err != nil {
-		return gatewaymodel.GlobalGateway{}, err
-	}
-	resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, hubCluster.Client(), route, attachments, true)
-	if err != nil {
-		return gatewaymodel.GlobalGateway{}, err
-	}
-	return gatewaymodel.Normalize(gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
-		Listeners: []gatewaymodel.Listener{{Name: "https", Protocol: "HTTPS", Port: 443, DefaultCertificate: true}}, Routes: []gatewaymodel.Route{resolved}})
 }
 
 func waitPrivateHTTPSProbe(ctx context.Context, member *framework.Cluster, service corev1.Service, hostname string) {

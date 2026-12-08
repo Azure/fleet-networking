@@ -22,7 +22,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -170,7 +169,7 @@ func TestGatewayCacheReadinessFailures(t *testing.T) {
 }
 
 func TestGatewayCacheReadinessIncludesOriginTLSOnlyWhenEnabled(t *testing.T) {
-	kind := reflect.TypeOf(&gatewayv1alpha3.BackendTLSPolicy{})
+	kind := reflect.TypeOf(&gatewayv1.BackendTLSPolicy{})
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			mgr := newReadinessTestManager(t)

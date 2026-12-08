@@ -87,17 +87,22 @@ func TestAFDCertificatePreflightStreamsExactVersionAndRejectsFailures(t *testing
 	valid, publicOnly, _ := certificatePFXFixtures(t)
 	const version = "0123456789abcdef0123456789abcdef"
 	for _, tt := range []struct {
-		name, source, version, readExit string
-		fails, reads                    bool
+		name, source, version, readExit, resolved string
+		fails, reads                              bool
 	}{
-		{"valid private key", valid, version, "0", false, true},
-		{"denied read", "", version, "37", true, true},
-		{"upstream failure despite valid data", valid, version, "37", true, true},
-		{"invalid encoding", "%%%invalid", version, "0", true, true},
-		{"invalid PFX", base64.StdEncoding.EncodeToString([]byte("not PKCS12")), version, "0", true, true},
-		{"certificate without private key", publicOnly, version, "0", true, true},
-		{"unpinned version", valid, "", "0", true, false},
-		{"malformed version", valid, "latest", "0", true, false},
+		{"valid private key", valid, version, "0", "", false, true},
+		{"latest resolved once", valid, "latest", "0", version, false, true},
+		{"latest lookup denied", valid, "latest", "0", "denied", true, false},
+		{"latest missing ID", valid, "latest", "0", "", true, false},
+		{"latest invalid version", valid, "latest", "0", "invalid", true, false},
+		{"latest value denied", "", "latest", "37", version, true, true},
+		{"denied read", "", version, "37", "", true, true},
+		{"upstream failure despite valid data", valid, version, "37", "", true, true},
+		{"invalid encoding", "%%%invalid", version, "0", "", true, true},
+		{"invalid PFX", base64.StdEncoding.EncodeToString([]byte("not PKCS12")), version, "0", "", true, true},
+		{"certificate without private key", publicOnly, version, "0", "", true, true},
+		{"unpinned version", valid, "", "0", "", true, false},
+		{"malformed version", valid, "invalid", "0", "", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			afdTestEnvironment(t)
@@ -112,8 +117,17 @@ func TestAFDCertificatePreflightStreamsExactVersionAndRejectsFailures(t *testing
 			t.Setenv("AFD_TEST_CERT_SOURCE", source)
 			t.Setenv("AFD_TEST_CERT_CALLS", calls)
 			t.Setenv("AFD_TEST_CERT_EXIT", tt.readExit)
+			t.Setenv("AFD_TEST_CERT_RESOLVED", tt.resolved)
 			writeAFDCommand(t, filepath.Join(dir, "az"), `#!/bin/bash
 set -euo pipefail
+if [[ "$*" == "keyvault secret show --vault-name unit-vault --name unit-certificate --query id -o tsv --only-show-errors" ]]; then
+  echo resolve >>"$AFD_TEST_CERT_CALLS"
+  [[ "$AFD_TEST_CERT_RESOLVED" != denied ]] || exit 37
+  if [[ -n "$AFD_TEST_CERT_RESOLVED" ]]; then
+    printf 'https://unit-vault.vault.azure.net/secrets/unit-certificate/%s\n' "$AFD_TEST_CERT_RESOLVED"
+  fi
+  exit 0
+fi
 [[ "$*" == "keyvault secret show --vault-name unit-vault --name unit-certificate --version 0123456789abcdef0123456789abcdef --query value -o tsv --only-show-errors" ]]
 echo read >>"$AFD_TEST_CERT_CALLS"
 cat "$AFD_TEST_CERT_SOURCE"
@@ -125,9 +139,24 @@ exit "$AFD_TEST_CERT_EXIT"
 			if (err != nil) != tt.fails || verified == tt.fails {
 				t.Fatalf("preflight success/failure mismatch: %v %s", err, output)
 			}
-			_, statErr := os.Stat(calls)
-			if (statErr == nil) != tt.reads {
-				t.Fatalf("unexpected Key Vault access: %v", statErr)
+			wantCalls := ""
+			if tt.version == "latest" {
+				wantCalls = "resolve\n"
+			}
+			if tt.reads {
+				wantCalls += "read\n"
+			}
+			if wantCalls != "" && readAFDFile(t, calls) != wantCalls {
+				t.Fatalf("unexpected Key Vault calls, want %q", wantCalls)
+			}
+			if wantCalls == "" {
+				if _, err := os.Stat(calls); !os.IsNotExist(err) {
+					t.Fatalf("invalid input reached Key Vault: %v", err)
+				}
+			}
+			pinned := strings.Contains(output, "##vso[task.setvariable variable=ORIGIN_AKV_CERT_VERSION]"+version)
+			if pinned == tt.fails {
+				t.Fatalf("only successful validation may publish the exact version: %s", output)
 			}
 			if strings.Contains(output, "PRIVATE KEY") || (tt.source != "" && strings.Contains(output, tt.source)) {
 				t.Fatal("preflight logged private fixture material")

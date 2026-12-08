@@ -555,6 +555,64 @@ func TestHTTPControllerStagedRouteApprovalMessages(t *testing.T) {
 	}
 }
 
+func TestHTTPSReadyMessageBoundsExcludedDetailsAndRetainsTotals(t *testing.T) {
+	_, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name      string
+		backends  int
+		duplicate bool
+	}{
+		{"500 excluded members", 1, false},
+		{"many backends share one budget", 64, false},
+		{"repeated backend counted once", 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model, err := gatewaymodel.Normalize(provider.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend := model.Routes[0].Rules[0].Backends[0]
+			for i := 0; i < 500; i++ {
+				backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{
+					Cluster: fmt.Sprintf("c%049d", i), Reason: "PrivateOriginUnavailable",
+				})
+			}
+			backends := make([]gatewaymodel.Backend, tt.backends)
+			for i := range backends {
+				backends[i] = backend
+				if tt.backends > 1 {
+					backends[i].Namespace, backends[i].Name = strings.Repeat("n", 63), fmt.Sprintf("b%058d-api", i)
+				}
+			}
+			if tt.duplicate {
+				backends = append(backends, backends[0])
+			}
+			model.Routes[0].Rules[0].Backends = backends
+			if tt.backends == 1 && !tt.duplicate {
+				if err := preflightHTTPPreview(model); err != nil {
+					t.Fatalf("excluded members must not consume Azure origin capacity: %v", err)
+				}
+			}
+			message := httpsReadyMessage(model)
+			if len(message) > 32768 {
+				t.Fatalf("degraded Gateway/listener condition exceeds the pinned schema limit: %d bytes", len(message))
+			}
+			summary := fmt.Sprintf("%d degraded backends, %d excluded member bindings", tt.backends, 500*tt.backends)
+			if !strings.Contains(message, summary) || !strings.Contains(message, "reduced capacity") ||
+				!strings.Contains(message, backend.ExcludedOrigins[0].Cluster) ||
+				strings.Contains(message, backend.ExcludedOrigins[499].Cluster) {
+				t.Fatalf("bounded degradation message lost totals, samples or omission: %s", message)
+			}
+			if tt.backends > 1 && !strings.Contains(message, "additional degraded backends omitted") {
+				t.Fatal("total-message bound did not report omitted backends")
+			}
+		})
+	}
+}
+
 func TestHTTPControllerEventsFollowPersistedStatus(t *testing.T) {
 	for _, statusFails := range []bool{false, true} {
 		t.Run(strconv.FormatBool(statusFails), func(t *testing.T) {

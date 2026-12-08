@@ -16,7 +16,6 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -34,7 +33,48 @@ const (
 	HTTPRouteBackendNamespaceField = ".spec.rules.backendRefs.serviceImportNamespace"
 	// ExportServiceField matches the existing hub source-service index convention.
 	ExportServiceField = ".spec.serviceReference.namespacedName"
+	// TLSPolicyTargetField indexes policies by local Fleet ServiceImport target.
+	TLSPolicyTargetField = ".spec.targetRefs.serviceImport"
+	// TLSPolicyAncestorField indexes policies by this controller's Gateway ancestors.
+	TLSPolicyAncestorField = ".status.ancestors.fleetGateway"
 )
+
+// SetupTLSPolicyIndexes is called only when the BackendTLSPolicy CRD is enabled.
+// HTTP-only installations must not start a cache for this optional CRD.
+func SetupTLSPolicyIndexes(ctx context.Context, indexer client.FieldIndexer) error {
+	if err := indexer.IndexField(ctx, &gatewayv1.BackendTLSPolicy{}, TLSPolicyTargetField, tlsPolicyTargetIndex); err != nil {
+		return fmt.Errorf("index hub TLS policy targets: %w", err)
+	}
+	if err := indexer.IndexField(ctx, &gatewayv1.BackendTLSPolicy{}, TLSPolicyAncestorField, tlsPolicyAncestorIndex); err != nil {
+		return fmt.Errorf("index hub TLS policy ancestors: %w", err)
+	}
+	return nil
+}
+
+func tlsPolicyTargetIndex(object client.Object) []string {
+	policy := object.(*gatewayv1.BackendTLSPolicy)
+	keys := make(map[string]struct{})
+	for _, target := range policy.Spec.TargetRefs {
+		if TargetsTLSBackend(policy, policy.Namespace, string(target.Name)) {
+			keys[policy.Namespace+"/"+string(target.Name)] = struct{}{}
+		}
+	}
+	return sortedIndexKeys(keys)
+}
+
+func tlsPolicyAncestorIndex(object client.Object) []string {
+	policy := object.(*gatewayv1.BackendTLSPolicy)
+	keys := make(map[string]struct{})
+	for _, ancestor := range policy.Status.Ancestors {
+		if ancestor.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName) {
+			continue
+		}
+		if key, recognized := GatewayParentKey(policy.Namespace, ancestor.AncestorRef); recognized {
+			keys[key.Namespace+"/"+key.Name] = struct{}{}
+		}
+	}
+	return sortedIndexKeys(keys)
+}
 
 // SetupIndexes registers dependency indexes on the separate Gateway manager.
 func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
@@ -116,7 +156,7 @@ func DependentRoutes(ctx context.Context, reader client.Reader, object client.Ob
 		options = append(options, client.MatchingFields{HTTPRouteServiceImportField: dependency.Spec.ServiceReference.NamespacedName})
 	case *gatewayv1beta1.ReferenceGrant:
 		options = append(options, client.MatchingFields{HTTPRouteBackendNamespaceField: dependency.Namespace})
-	case *gatewayv1alpha3.BackendTLSPolicy:
+	case *gatewayv1.BackendTLSPolicy:
 		// Include old targets on retargeting/metadata updates: namespace-scoped.
 		options = append(options, client.InNamespace(dependency.Namespace))
 	case *corev1.Namespace:

@@ -118,6 +118,119 @@ exit "$TLS_TEST_EXIT"
 	}
 }
 
+func TestHTTPSSecretCancellationStopsProcessTreeBeforeCleanup(t *testing.T) {
+	valid, _, _ := certificatePFXFixtures(t)
+	for _, tt := range []struct {
+		signal, status, stubborn string
+	}{
+		{"TERM", "143", "false"},
+		{"INT", "130", "false"},
+		{"TERM", "143", "true"},
+	} {
+		t.Run(tt.signal+"/stubborn="+tt.stubborn, func(t *testing.T) {
+			afdTestEnvironment(t)
+			dir := t.TempDir()
+			staging, source := filepath.Join(dir, "staging"), filepath.Join(dir, "source")
+			if err := os.Mkdir(staging, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(source, []byte(valid), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for key, value := range map[string]string{
+				"ENABLE_AZURE_FRONT_DOOR": enabled, "ENABLE_AFD_PRIVATE_HTTPS_PROOF": enabled,
+				"ORIGIN_AKV_NAME": "unit-vault", "ORIGIN_AKV_CERT_NAME": "unit-certificate",
+				"ORIGIN_AKV_CERT_VERSION": "0123456789abcdef0123456789abcdef",
+				"AGENT_TEMPDIRECTORY":     staging, "LOG_DIR": filepath.Join(dir, "logs"),
+				"TLS_TEST_SOURCE": source, "TLS_TEST_STATE": dir,
+				"TLS_TEST_SIGNAL": tt.signal, "TLS_TEST_STATUS": tt.status, "TLS_TEST_STUBBORN": tt.stubborn,
+			} {
+				t.Setenv(key, value)
+			}
+			writeAFDCommand(t, filepath.Join(dir, "az"), "#!/bin/bash\ncat \"$TLS_TEST_SOURCE\"\n")
+			writeAFDCommand(t, filepath.Join(dir, "make"), `#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$$" >"$TLS_TEST_STATE/make.pid"
+child=
+stop() { wait "$child"; exit 0; }
+if [[ "$TLS_TEST_STUBBORN" == true ]]; then
+  trap '' INT TERM
+else
+  trap stop INT TERM
+fi
+env --default-signal=INT,TERM bash -c '
+set -euo pipefail
+stop() {
+  [[ -f "$ORIGIN_KEY_FILE" ]]
+  sleep 0.2
+  [[ -f "$ORIGIN_KEY_FILE" ]]
+  printf "%s\n" "$1" >"$TLS_TEST_STATE/child.stopped"
+  exit 0
+}
+trap "stop INT" INT
+trap "stop TERM" TERM
+touch "$TLS_TEST_STATE/child.ready"
+while :; do sleep 0.04; done
+' &
+child=$!
+printf '%s\n' "$child" >"$TLS_TEST_STATE/child.pid"
+wait "$child"
+while :; do sleep 0.04; done
+`)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			output, err := runAFDScript(t, "-c", `
+set -euo pipefail
+wrapper=
+cleanup_fixture() {
+  for name in child make; do
+    if [[ -f "$TLS_TEST_STATE/$name.pid" ]]; then
+      kill -KILL -- "$(cat "$TLS_TEST_STATE/$name.pid")" 2>/dev/null || true
+    fi
+  done
+  if [[ -n "$wrapper" ]]; then
+    kill -KILL -- "$wrapper" 2>/dev/null || true
+    wait "$wrapper" 2>/dev/null || true
+  fi
+}
+trap cleanup_fixture EXIT
+set -m
+bash ./origin-tls-e2e.sh &
+wrapper=$!
+set +m
+for ((i=0; i<100; i++)); do
+  [[ ! -f "$TLS_TEST_STATE/child.ready" || ! -f "$TLS_TEST_STATE/child.pid" ]] || break
+  sleep 0.04
+done
+[[ -f "$TLS_TEST_STATE/child.ready" && -f "$TLS_TEST_STATE/child.pid" ]]
+kill -s "$TLS_TEST_SIGNAL" -- "$wrapper"
+for ((i=0; i<200; i++)); do
+  kill -0 "$wrapper" 2>/dev/null || break
+  sleep 0.04
+done
+if kill -0 "$wrapper" 2>/dev/null; then
+  echo "wrapper did not stop its running test tree within the cancellation deadline" >&2
+  exit 1
+fi
+status=0
+wait "$wrapper" || status=$?
+[[ "$status" == "$TLS_TEST_STATUS" ]]
+[[ "$(cat "$TLS_TEST_STATE/child.stopped")" == "$TLS_TEST_SIGNAL" ]]
+for name in child make; do
+  state="$(ps -o stat= -p "$(cat "$TLS_TEST_STATE/$name.pid")")" || state=
+  [[ -z "$state" || "$state" == *Z* ]]
+done
+`)
+			if err != nil {
+				t.Fatalf("cancellation did not stop tests before cleanup: %v %s", err, output)
+			}
+			entries, err := os.ReadDir(staging)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("temporary certificate files survived cancellation: %v", err)
+			}
+		})
+	}
+}
+
 func TestHTTPSSecretDownloadRejectsArtifactOrCheckoutStaging(t *testing.T) {
 	for _, scope := range []string{"checkout", "logs", "artifacts"} {
 		t.Run(scope, func(t *testing.T) {

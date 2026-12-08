@@ -50,8 +50,12 @@ func GatewayParentKey(namespace string, parent gatewayv1.ParentReference) (types
 	return types.NamespacedName{Namespace: string(ptr.Deref(parent.Namespace, gatewayv1.Namespace(namespace))), Name: string(parent.Name)}, true
 }
 
-// ValidateListener checks the initial private HTTP-preview listener subset.
-func ValidateListener(listener gatewayv1.Listener, originTLS ...bool) error {
+// ValidateListener checks the supported listener subset and Gateway-wide TLS.
+func ValidateListener(listener gatewayv1.Listener, gatewayTLS *gatewayv1.GatewayTLSConfig, originTLS ...bool) error {
+	// Gateway API 1.4 moved client validation to spec.tls; never silently drop it.
+	if gatewayTLS != nil {
+		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "Gateway spec.tls client validation and backend client certificates are unsupported; use BackendTLSPolicy for origin TLS"}
+	}
 	secure := len(originTLS) != 0 && originTLS[0] && listener.Protocol == gatewayv1.HTTPSProtocolType
 	if secure {
 		tls := listener.TLS
@@ -116,7 +120,7 @@ func ResolveAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, 
 			continue
 		}
 		selected = true
-		if err := ValidateListener(listener, originTLS...); err != nil {
+		if err := ValidateListener(listener, gateway.Spec.TLS, originTLS...); err != nil {
 			continue
 		}
 		from := gatewayv1.NamespacesFromSame
@@ -190,7 +194,7 @@ func ResolveBackend(ctx context.Context, reader client.Reader, namespace string,
 	return resolveBackend(ctx, reader, namespace, ref, true, originTLS...)
 }
 
-// ResolveBackendUnindexed reads complete API inventory for authorization/projection.
+// ResolveBackendUnindexed reads complete API inventory for authorization.
 func ResolveBackendUnindexed(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, originTLS ...bool) (gatewaymodel.Backend, error) {
 	return resolveBackend(ctx, reader, namespace, ref, false, originTLS...)
 }
@@ -245,6 +249,11 @@ func resolveBackend(ctx context.Context, reader client.Reader, namespace string,
 	backend.Origins = origins
 	if len(origins) == 0 {
 		return resolutionFailure("BackendUnavailable", true, "ServiceImport has no ready private origin from an active member")
+	}
+	if secure {
+		if err := resolveBackendTLS(ctx, reader, &backend); err != nil {
+			return gatewaymodel.Backend{}, err
+		}
 	}
 	return backend, nil
 }

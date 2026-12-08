@@ -100,17 +100,21 @@ func TestAFDStandardTestCommand(t *testing.T) {
 	}
 }
 
-func TestHTTPSProofRequiresSeparateOptIn(t *testing.T) {
+func TestHTTPSProofDefaultsAndOptOuts(t *testing.T) {
 	tests := []struct {
 		name, proof, capability, retention, afd string
 		fails                                   bool
+		selected                                bool
 	}{
-		{"default stays off", "", "", "", "true", false},
-		{"explicit HTTPS", "true", "", "", "true", false},
-		{"cannot disable required capability", "true", "false", "", "true", true},
-		{"cannot retain key fixtures", "true", "", "true", "true", true},
-		{"requires AFD", "true", "", "", "false", true},
-		{"invalid opt-in", "yes", "", "", "true", true},
+		{"AFD defaults HTTPS", "", "", "", "true", false, true},
+		{"HTTP proof opt-out", "false", "", "", "true", false, false},
+		{"TLS opt-out", "", "false", "", "true", false, false},
+		{"non-AFD stays off", "", "", "", "false", false, false},
+		{"explicit HTTPS", "true", "", "", "true", false, true},
+		{"cannot disable required capability", "true", "false", "", "true", true, false},
+		{"cannot retain key fixtures", "true", "", "true", "true", true, false},
+		{"requires AFD", "true", "", "", "false", true, false},
+		{"invalid selection", "yes", "", "", "true", true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,7 +138,7 @@ func TestHTTPSProofRequiresSeparateOptIn(t *testing.T) {
 				return
 			}
 			httpsSelected := strings.Contains(output, "-ginkgo.label-filter=afd-private-https-proof")
-			if httpsSelected != (tt.proof == "true") {
+			if httpsSelected != tt.selected {
 				t.Fatalf("HTTP and HTTPS proof selection mixed: %s", output)
 			}
 		})
@@ -157,7 +161,8 @@ func TestHTTPSProofRequiresNamespaceAndHostnameBeforeRunningCommands(t *testing.
 		t.Run(tt.name, func(t *testing.T) {
 			afdTestEnvironment(t)
 			t.Setenv("ENABLE_AZURE_FRONT_DOOR", "true")
-			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", "true")
+			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", "")
+			t.Setenv("ENABLE_ORIGIN_TLS", "")
 			for key, value := range httpsSecretEnvironment() {
 				t.Setenv(key, value)
 			}
@@ -388,6 +393,9 @@ func afdTestEnvironment(t *testing.T) {
 	t.Setenv("E2E_RUN_ID", "unit-afd-1")
 	t.Setenv("E2E_TEST_PRINCIPAL_ID", "44444444-4444-4444-4444-444444444444")
 	t.Setenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL", "false")
+	// Legacy HTTP cases opt out explicitly; default-selection tests clear these.
+	t.Setenv("ENABLE_ORIGIN_TLS", "false")
+	t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", "false")
 	t.Setenv("TAG", "candidate")
 }
 

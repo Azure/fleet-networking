@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -55,7 +56,11 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	// Namespace denial must not wait for backend resolution or a complete model.
 	if staging, err := r.suspendDeniedReferences(ctx, gateway); staging != nil || err != nil {
-		return staging, err
+		if staging != nil {
+			return staging, err
+		}
+		// Unknown inventory must not bypass TLS isolation or replace a staged denial.
+		return r.suspendUncertainTLS(ctx, gateway, err)
 	}
 	var class gatewayv1.GatewayClass
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
@@ -66,14 +71,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	model, err := r.resolve(ctx, gateway.DeepCopy(), &class)
 	if err != nil {
-		if r.EnableOriginTLS && r.HTTPProvisioner != nil {
-			for _, listener := range gateway.Spec.Listeners {
-				if listener.Protocol == gatewayv1.HTTPSProtocolType {
-					return r.suspendUncertainTLS(ctx, gateway, err)
-				}
-			}
-		}
-		return nil, err
+		return r.suspendUncertainTLS(ctx, gateway, err)
 	}
 	if model == nil {
 		if r.HTTPProvisioner != nil {
@@ -91,8 +89,13 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	owner, err := r.prepareProvisioning(ctx, gateway, *model)
 	if err != nil {
-		staging.err = err
-		return staging, err
+		// Preparation revalidates intent after resolution, before the provider runs.
+		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
+		if suspended != nil {
+			return suspended, suspendErr
+		}
+		staging.err = suspendErr
+		return staging, suspendErr
 	}
 	start := time.Now()
 	if r.HTTPProvisioner != nil {
@@ -110,6 +113,11 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 // Current UID/generation, class controller, hub identity and finalizer still gate
 // suspension; uncertainty never authorizes provisioning or adopting resources.
 func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
+	if !r.EnableOriginTLS || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+		return listener.Protocol == gatewayv1.HTTPSProtocolType
+	}) {
+		return nil, cause
+	}
 	hubUID, err := r.provisioningHubUID(ctx)
 	if err != nil {
 		return nil, errors.Join(cause, err)

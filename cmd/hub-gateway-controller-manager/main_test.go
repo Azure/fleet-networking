@@ -25,7 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	"go.goms.io/fleet/pkg/utils/cloudconfig/azure"
@@ -47,7 +46,7 @@ func TestNewScheme_RegistersGatewayAndFleetTypes(t *testing.T) {
 	}{
 		{
 			name: "BackendTLSPolicy",
-			gvk:  gatewayv1alpha3.SchemeGroupVersion.WithKind("BackendTLSPolicy"),
+			gvk:  gatewayv1.SchemeGroupVersion.WithKind("BackendTLSPolicy"),
 		},
 		{
 			name: "Gateway",
@@ -117,7 +116,7 @@ func TestFeatureFlagDefaults(t *testing.T) {
 		want string
 	}{
 		{name: "enable-afd", want: "false"},
-		{name: "enable-origin-tls", want: "false"},
+		{name: "enable-origin-tls", want: "true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,9 +167,9 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 		wantInitializations int
 	}{
 		{
-			name:      "origin TLS requires provisioning",
-			options:   managerOptions{enableOriginTLS: true},
-			wantError: "enable-origin-tls requires enable-afd",
+			name:              "default TLS is inactive without AFD",
+			options:           managerOptions{enableOriginTLS: true},
+			wantManagerStarts: 1,
 		},
 		{
 			name:                "enabled TLS validates CRDs before registering controllers",
@@ -179,7 +178,7 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 			wantManagerStarts:   1,
 			wantRegistrations:   1,
 			wantInitializations: 1,
-			wantCRDReads:        2,
+			wantCRDReads:        1,
 		},
 		{
 			name:                "denied CRD read stops TLS startup",
@@ -302,12 +301,11 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := &originTLSCRDReader{err: tt.crdReadError, objects: map[string]map[string]interface{}{
-				"backendtlspolicies.gateway.networking.k8s.io":      {"name": "v1alpha3", "served": true},
-				"internalserviceexports.networking.fleet.azure.com": originTLSExportVersion(),
+				"backendtlspolicies.gateway.networking.k8s.io": {"name": "v1", "served": true},
 			}}
 			informerCache := newReadinessTestCache()
 			if tt.options.enableOriginTLS {
-				informerCache.informers[reflect.TypeOf(&gatewayv1alpha3.BackendTLSPolicy{})] = &readinessTestInformer{}
+				informerCache.informers[reflect.TypeOf(&gatewayv1.BackendTLSPolicy{})] = &readinessTestInformer{}
 			}
 			manager := &fakeControllerManager{
 				healthError:   tt.healthError,

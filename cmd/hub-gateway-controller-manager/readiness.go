@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -34,7 +33,7 @@ func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager, origin
 		&corev1.Namespace{},
 	}
 	if originTLS {
-		objects = append(objects, &gatewayv1alpha3.BackendTLSPolicy{})
+		objects = append(objects, &gatewayv1.BackendTLSPolicy{})
 	}
 	informers := make([]cache.Informer, 0, len(objects))
 	informerCache := mgr.GetCache()

@@ -22,9 +22,6 @@ parameters:
   - name: afdOnly
     type: boolean
     default: false
-  - name: enableOriginTLS
-    type: boolean
-    default: false
   - name: originKeyVaultName
     type: string
     default: 'akse2efleetkeyvault'
@@ -33,7 +30,7 @@ parameters:
     default: 'fleet-e2e-afd-custom-domain-cert'
   - name: originCertificateSecretVersion
     type: string
-    default: 'aa07ccc755a8427bb863f18ed3230f93'
+    default: 'latest'
   - name: scenarios
     type: object
     default:
@@ -94,7 +91,8 @@ jobs:
         AZURE_NETWORK_SETTING: ${{ scenario.value.AZURE_NETWORK_SETTING }}
         ENABLE_TRAFFIC_MANAGER: ${{ lower(scenario.value.ENABLE_TRAFFIC_MANAGER) }}
         ENABLE_AZURE_FRONT_DOOR: ${{ lower(scenario.value.ENABLE_AZURE_FRONT_DOOR) }}
-        ENABLE_AFD_PRIVATE_HTTPS_PROOF: ${{ lower(and(parameters.enableOriginTLS, eq(lower(scenario.value.ENABLE_AZURE_FRONT_DOOR), 'true'))) }}
+        # AFD CI requires HTTPS; local shell/chart opt-outs remain available.
+        ENABLE_AFD_PRIVATE_HTTPS_PROOF: '$(ENABLE_AZURE_FRONT_DOOR)'
         ENABLE_ORIGIN_TLS: '$(ENABLE_AFD_PRIVATE_HTTPS_PROOF)'
         ORIGIN_AKV_NAME: ${{ parameters.originKeyVaultName }}
         ORIGIN_AKV_CERT_NAME: ${{ parameters.originCertificateSecretName }}
@@ -169,8 +167,14 @@ jobs:
               set -euo pipefail
               : "${ORIGIN_AKV_NAME:?Set the originKeyVaultName pipeline parameter}"
               : "${ORIGIN_AKV_CERT_NAME:?Set the originCertificateSecretName pipeline parameter}"
+              # Resolve once so rotation cannot change the certificate between tasks.
+              if [[ "${ORIGIN_AKV_CERT_VERSION:-}" == latest ]]; then
+                secret_id="$(az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
+                  --name "$ORIGIN_AKV_CERT_NAME" --query id -o tsv --only-show-errors)"
+                ORIGIN_AKV_CERT_VERSION="${secret_id##*/}"
+              fi
               if [[ ! "${ORIGIN_AKV_CERT_VERSION:-}" =~ ^[0-9a-fA-F]{32}$ ]]; then
-                echo "error: originCertificateSecretVersion must pin an exact 32-hex-digit backing-secret version" >&2
+                echo "error: originCertificateSecretVersion must resolve to an exact 32-hex-digit backing-secret version" >&2
                 exit 1
               fi
               az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
@@ -179,6 +183,7 @@ jobs:
                 base64 --decode |
                 openssl pkcs12 -passin pass: -nocerts -nodes |
                 openssl pkey -noout -check >/dev/null
+              echo "##vso[task.setvariable variable=ORIGIN_AKV_CERT_VERSION]$ORIGIN_AKV_CERT_VERSION"
               echo "AFD backend private key access verified."
 
         - task: AzureCLI@2

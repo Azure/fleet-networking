@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -82,7 +81,7 @@ var _ = BeforeSuite(func() {
 	testEnvironment := &envtest.Environment{
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "..", "config", "crd", "bases"),
-			filepath.Join(strings.TrimSpace(string(module)), "config", "crd", "experimental"),
+			filepath.Join(strings.TrimSpace(string(module)), "config", "crd", "standard"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -97,7 +96,7 @@ var _ = BeforeSuite(func() {
 
 	scheme := runtime.NewScheme()
 	for _, install := range []func(*runtime.Scheme) error{
-		corev1.AddToScheme, gatewayv1.Install, gatewayv1beta1.Install, gatewayv1alpha3.Install, fleetnetv1alpha1.AddToScheme,
+		corev1.AddToScheme, gatewayv1.Install, gatewayv1beta1.Install, fleetnetv1alpha1.AddToScheme,
 	} {
 		Expect(install(scheme)).To(Succeed())
 	}

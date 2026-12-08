@@ -31,7 +31,7 @@ func resolveListeners(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGate
 				break
 			}
 		}
-		listenerErr := gatewayresolver.ValidateListener(listener, originTLS...)
+		listenerErr := gatewayresolver.ValidateListener(listener, gateway.Spec.TLS, originTLS...)
 		if listener.Protocol == gatewayv1.HTTPSProtocolType && len(gateway.Spec.Listeners) != 1 {
 			listenerErr = &gatewayresolver.ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "HTTPS requires exactly one listener"}
 		}
@@ -77,7 +77,7 @@ func resolveListeners(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGate
 			Status: metav1.ConditionFalse, Reason: string(gatewayv1.ListenerReasonPending), Message: "Awaiting observed AFD private HTTP graph convergence", ObservedGeneration: gateway.Generation})
 		gateway.Status.Listeners = append(gateway.Status.Listeners, status)
 		model.Listeners = append(model.Listeners, gatewaymodel.Listener{Name: string(listener.Name), Protocol: string(listener.Protocol),
-			Port: int32(listener.Port), Hostname: string(ptr.Deref(listener.Hostname, "")), DefaultCertificate: listenerErr == nil && listener.Protocol == gatewayv1.HTTPSProtocolType})
+			Port: listener.Port, Hostname: string(ptr.Deref(listener.Hostname, "")), DefaultCertificate: listenerErr == nil && listener.Protocol == gatewayv1.HTTPSProtocolType})
 	}
 	if len(gateway.Spec.Listeners) == 0 {
 		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonListenersNotValid), "At least one HTTP listener is required"

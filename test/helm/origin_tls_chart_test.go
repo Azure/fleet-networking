@@ -25,7 +25,7 @@ import (
 )
 
 func TestGatewayChartOriginTLS(t *testing.T) {
-	got := renderChart(t, helmSetFlag, enabledConfiguration+",enableOriginTLS=true")
+	got := renderChart(t, helmSetFlag, enabledConfiguration)
 	if !slices.Contains(got.deployment.Spec.Template.Spec.Containers[0].Args, "--enable-origin-tls=true") {
 		t.Fatal("enabled origin TLS flag is missing")
 	}
@@ -38,7 +38,7 @@ func TestGatewayChartOriginTLS(t *testing.T) {
 		if slices.Contains(rule.Resources, "customresourcedefinitions") {
 			foundCRDRead = true
 			if !reflect.DeepEqual(rule.Verbs, []string{verbGet}) || !reflect.DeepEqual(rule.ResourceNames,
-				[]string{"backendtlspolicies.gateway.networking.k8s.io", "internalserviceexports.networking.fleet.azure.com"}) {
+				[]string{"backendtlspolicies.gateway.networking.k8s.io"}) {
 				t.Fatalf("startup CRD read is not scoped: %#v", rule)
 			}
 		}
@@ -52,17 +52,31 @@ func TestGatewayChartOriginTLS(t *testing.T) {
 		t.Fatal("origin TLS startup cannot read required CRDs")
 	}
 	assertRules(t, policies, map[string][]string{
-		"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch, verbCreate, verbUpdate, verbPatch, "delete"},
+		"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},
 		"gateway.networking.k8s.io/backendtlspolicies/status": {verbGet, verbUpdate, verbPatch},
 	})
 }
 
-func TestMemberChartOriginTLS(t *testing.T) {
+func TestGatewayChartOriginTLSOptOut(t *testing.T) {
+	got := renderChart(t, helmSetFlag, enabledConfiguration+",enableOriginTLS=false")
+	if !slices.Contains(got.deployment.Spec.Template.Spec.Containers[0].Args, "--enable-origin-tls=false") {
+		t.Fatal("explicit TLS opt-out was not passed to the manager")
+	}
+	for _, rule := range got.clusterRole.Rules {
+		for _, resource := range rule.Resources {
+			if strings.HasPrefix(resource, "backendtlspolicies") || resource == "customresourcedefinitions" {
+				t.Fatalf("HTTP-only opt-out retains a TLS dependency: %#v", rule)
+			}
+		}
+	}
+}
+
+func TestMemberChartHasNoOriginTLSPolicyDependency(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
 			flags := []string{}
 			if enabled {
-				flags = append(flags, helmSetFlag, "enableOriginTLS=true,enablePrivateLinkOriginDiscovery=true")
+				flags = append(flags, helmSetFlag, "enablePrivateLinkOriginDiscovery=true")
 			}
 			args := append(memberTemplateArgs(), flags...)
 			output, err := runHelm(t, args...)
@@ -70,12 +84,13 @@ func TestMemberChartOriginTLS(t *testing.T) {
 				t.Fatalf("helm template: %v\n%s", err, output)
 			}
 			deployment, role := decodeMemberOriginTLSResources(t, output)
-			wantFlag := "--enable-origin-tls=false"
-			if enabled {
-				wantFlag = "--enable-origin-tls=true"
+			if deployment == nil || role == nil {
+				t.Fatal("member resources are missing")
 			}
-			if deployment == nil || role == nil || !slices.Contains(deployment.Spec.Template.Spec.Containers[0].Args, wantFlag) {
-				t.Fatal("member resources or TLS flag are missing")
+			for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
+				if strings.HasPrefix(arg, "--enable-origin-tls") {
+					t.Fatal("hub-only TLS added a member TLS flag")
+				}
 			}
 			var policies []rbacv1.PolicyRule
 			for _, rule := range role.Rules {
@@ -85,26 +100,10 @@ func TestMemberChartOriginTLS(t *testing.T) {
 					}
 				}
 			}
-			if enabled {
-				assertRules(t, policies, map[string][]string{
-					"gateway.networking.k8s.io/backendtlspolicies": {verbGet, verbList, verbWatch},
-				})
-			} else if len(policies) != 0 {
-				t.Fatalf("disabled member has BackendTLSPolicy permissions: %#v", policies)
+			if len(policies) != 0 {
+				t.Fatalf("member has BackendTLSPolicy permissions: %#v", policies)
 			}
 		})
-	}
-}
-
-func TestMemberChartRejectsInvalidOriginTLS(t *testing.T) {
-	for _, flags := range [][]string{
-		{helmSetFlag, "enableOriginTLS=true"},
-		{helmSetStringFlag, "enableOriginTLS=false"},
-	} {
-		output, err := runHelm(t, append(memberTemplateArgs(), flags...)...)
-		if err == nil || !strings.Contains(string(output), "enableOriginTLS") {
-			t.Fatalf("helm accepted invalid origin TLS settings: %v\n%s", err, output)
-		}
 	}
 }
 

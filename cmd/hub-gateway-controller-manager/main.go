@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	"go.goms.io/fleet/pkg/utils/cloudconfig/azure"
@@ -44,7 +43,7 @@ var (
 	leaderElectionNamespace = flag.String("leader-election-namespace", "fleet-system", "The namespace used for leader election.")
 
 	enableAFD        = flag.Bool("enable-afd", false, "Enable Gateway API reconciliation and AFD Premium private HTTP provisioning, observation and owned cleanup; enabling performs Azure writes.")
-	enableOriginTLS  = flag.Bool("enable-origin-tls", false, "Enable HTTPS origin reconciliation; requires enable-afd and installed TLS CRDs.")
+	enableOriginTLS  = flag.Bool("enable-origin-tls", true, "Enable HTTPS origin reconciliation when AFD is enabled; requires installed TLS CRDs. Set false for HTTP-only operation.")
 	cloudConfigFile  = flag.String("cloud-config", "/etc/kubernetes/provider/azure.json", "The Azure cloud configuration file.")
 	afdResourceGroup = flag.String("afd-resource-group", "", "The resource group in which the controller manages Azure Front Door resources.")
 )
@@ -116,9 +115,6 @@ func productionDependencies() dependencies {
 }
 
 func run(options managerOptions, deps dependencies) error {
-	if options.enableOriginTLS && !options.enableAFD {
-		return errors.New("enable-origin-tls requires enable-afd")
-	}
 	scheme, err := deps.newScheme()
 	if err != nil {
 		return fmt.Errorf("register controller schemes: %w", err)
@@ -156,8 +152,8 @@ func run(options managerOptions, deps dependencies) error {
 	}
 
 	ctx := deps.signalHandler()
-	if options.enableOriginTLS {
-		if err := validateOriginTLSCRDs(ctx, mgr.GetAPIReader(), mgr.GetAPIReader()); err != nil {
+	if options.enableAFD && options.enableOriginTLS {
+		if err := validateOriginTLSCRDs(ctx, mgr.GetAPIReader()); err != nil {
 			return fmt.Errorf("validate origin TLS prerequisites: %w", err)
 		}
 	}
@@ -216,9 +212,8 @@ func newScheme() (*runtime.Scheme, error) {
 	installers := []func(*runtime.Scheme) error{
 		clientgoscheme.AddToScheme,
 		gatewayv1.Install,
-		// ReferenceGrant remains v1beta1 in Gateway API v1.2.1.
+		// ReferenceGrant remains v1beta1 in Gateway API 1.4.0.
 		gatewayv1beta1.Install,
-		gatewayv1alpha3.Install,
 		fleetnetv1alpha1.AddToScheme,
 	}
 	for _, install := range installers {

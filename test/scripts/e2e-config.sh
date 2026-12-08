@@ -2,8 +2,9 @@
 
 export ENABLE_TRAFFIC_MANAGER="${ENABLE_TRAFFIC_MANAGER:-false}"
 export ENABLE_AZURE_FRONT_DOOR="${ENABLE_AZURE_FRONT_DOOR:-false}"
-export ENABLE_AFD_PRIVATE_HTTPS_PROOF="${ENABLE_AFD_PRIVATE_HTTPS_PROOF:-false}"
-export ENABLE_ORIGIN_TLS="${ENABLE_ORIGIN_TLS:-$ENABLE_AFD_PRIVATE_HTTPS_PROOF}"
+# Default local AFD runs to HTTPS while preserving explicit HTTP-only overrides.
+export ENABLE_ORIGIN_TLS="${ENABLE_ORIGIN_TLS:-$ENABLE_AZURE_FRONT_DOOR}"
+export ENABLE_AFD_PRIVATE_HTTPS_PROOF="${ENABLE_AFD_PRIVATE_HTTPS_PROOF:-$ENABLE_ORIGIN_TLS}"
 export RETAIN_AFD_E2E_SETUP="${RETAIN_AFD_E2E_SETUP:-false}"
 export AZURE_NETWORK_SETTING="${AZURE_NETWORK_SETTING:-shared-vnet}"
 
@@ -45,7 +46,7 @@ export MEMBER_CLUSTER_4="${MEMBER_CLUSTER_4:-member-4}"
 
 for flag in "$ENABLE_ORIGIN_TLS" "$ENABLE_AFD_PRIVATE_HTTPS_PROOF"; do
   if [[ "$flag" != true && "$flag" != false ]]; then
-    echo "error: TLS capability and proof opt-ins must be true or false" >&2
+    echo "error: TLS capability and proof selections must be true or false" >&2
     return 1
   fi
 done

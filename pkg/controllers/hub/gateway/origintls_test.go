@@ -7,23 +7,30 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayv1alpha3 "sigs.k8s.io/gateway-api/apis/v1alpha3"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/origintls"
-	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
+
+const renewedTLSHostname = "renewed.example.com"
 
 func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gateway, *gatewayv1.HTTPRoute, *Reconciler, *fakeHTTPProvisioner) {
 	t.Helper()
@@ -31,7 +38,7 @@ func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.
 	c, gateway, route, service := gatewayFixture(t, members)
 	addObservationHub(t, c)
 	gateway.Spec.Listeners = []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
-		TLS: &gatewayv1.GatewayTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
+		TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
 			gatewayv1.AnnotationKey(origintls.DefaultCertificateOption): "true",
 		}}}}
 	if err := c.Update(ctx, gateway); err != nil {
@@ -55,13 +62,14 @@ func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.
 			t.Fatal(err)
 		}
 		export.Spec.Ports = service.Status.Ports
-		export.Spec.OriginTLS = &fleetnetv1alpha1.OriginTLS{Ready: true, Reason: "Ready", ObservedAt: metav1.Now(),
-			ServiceUID: string(export.Spec.ServiceReference.UID), Hostname: "origin.example.com", Trust: "System",
-			Policy: &fleetnetv1alpha1.OriginTLSPolicyReference{Namespace: "store", Name: "api-tls", UID: fmt.Sprintf("policy-%d", i), Generation: 1, ResourceVersion: "observed", ExportToFleet: "true"},
-		}
 		if err := c.Update(ctx, &export); err != nil {
 			t.Fatal(err)
 		}
+	}
+	policy := hubTLSBackendPolicy("store", "api")
+	policy.UID, policy.Generation = "operator-policy", 1
+	if err := c.Create(ctx, policy); err != nil {
+		t.Fatal(err)
 	}
 	provider := &fakeHTTPProvisioner{}
 	provider.progress.State, provider.progress.EndpointHostName = "Programmed", httpPreviewHostname
@@ -70,7 +78,182 @@ func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}, provider
 }
 
-func TestTLSControllerProjectionSharedReferencesAndRevocation(t *testing.T) {
+func hubTLSBackendPolicy(namespace, name string) *gatewayv1.BackendTLSPolicy {
+	return &gatewayv1.BackendTLSPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name + "-tls"},
+		Spec: gatewayv1.BackendTLSPolicySpec{
+			TargetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{{LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{
+				Group: gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group), Kind: "ServiceImport", Name: gatewayv1.ObjectName(name)}}},
+			Validation: gatewayv1.BackendTLSPolicyValidation{Hostname: "origin.example.com", WellKnownCACertificates: ptr.To(gatewayv1.WellKnownCACertificatesSystem)},
+		}}
+}
+
+type tlsStatusCountingClient struct {
+	client.Client
+	targetReads, namespaceReads, routesListed, policiesListed, policyLists int
+	unscopedList                                                           bool
+}
+
+func (c *tlsStatusCountingClient) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	switch object.(type) {
+	case *fleetnetv1alpha1.ServiceImport:
+		c.targetReads++
+	case *corev1.Namespace:
+		c.namespaceReads++
+	}
+	return c.Client.Get(ctx, key, object, options...)
+}
+
+func (c *tlsStatusCountingClient) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
+	err := c.Client.List(ctx, list, options...)
+	selector := (&client.ListOptions{}).ApplyOptions(options).FieldSelector
+	switch objects := list.(type) {
+	case *gatewayv1.HTTPRouteList:
+		c.routesListed += len(objects.Items)
+		c.unscopedList = c.unscopedList || selector == nil || selector.Empty()
+	case *gatewayv1.BackendTLSPolicyList:
+		c.policiesListed += len(objects.Items)
+		c.policyLists++
+		c.unscopedList = c.unscopedList || selector == nil || selector.Empty()
+	}
+	return err
+}
+
+func TestTLSControllerStatusWorkIsScopedToGateway(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, route, r, _ := tlsControllerFixture(t, 1)
+	route.Spec.Rules = append(route.Spec.Rules, route.Spec.Rules[0], route.Spec.Rules[0])
+	if err := c.Update(ctx, route); err != nil {
+		t.Fatal(err)
+	}
+	repeated := route.DeepCopy()
+	repeated.Name, repeated.ResourceVersion, repeated.UID = "repeated", "", "repeated"
+	if err := c.Create(ctx, repeated); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("unrelated-%d", i)
+		other := gateway.DeepCopy()
+		other.Name, other.ResourceVersion, other.UID = name, "", types.UID(name)
+		if err := c.Create(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		otherRoute := route.DeepCopy()
+		otherRoute.Name, otherRoute.ResourceVersion, otherRoute.UID = name, "", types.UID(name)
+		otherRoute.Spec.ParentRefs = []gatewayv1.ParentReference{{Name: gatewayv1.ObjectName(name)}}
+		otherRoute.Spec.Rules = otherRoute.Spec.Rules[:1]
+		otherRoute.Spec.Rules[0].BackendRefs[0].Name = gatewayv1.ObjectName(name)
+		otherPolicy := hubTLSBackendPolicy(route.Namespace, name)
+		otherPolicy.UID, otherPolicy.Generation = types.UID(name), 1
+		for _, object := range []client.Object{otherRoute, otherPolicy,
+			&fleetnetv1alpha1.ServiceImport{ObjectMeta: metav1.ObjectMeta{Namespace: route.Namespace, Name: name}}} {
+			if err := c.Create(ctx, object); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	counter := &tlsStatusCountingClient{Client: c}
+	r.Client, r.APIReader = counter, counter
+	if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	if counter.unscopedList || counter.routesListed != 2 || counter.targetReads != 1 ||
+		counter.namespaceReads != 1 || counter.policiesListed != 1 || counter.policyLists != 2 {
+		t.Fatalf("status work includes unrelated objects or repeats backend reads: %+v", counter)
+	}
+	var policy gatewayv1.BackendTLSPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: route.Namespace, Name: "api-tls"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Status.Ancestors) != 1 || policy.Status.Ancestors[0].AncestorRef.Name != gatewayv1.ObjectName(gateway.Name) {
+		t.Fatalf("scoped pass did not publish its Gateway ancestor: %+v", policy.Status)
+	}
+}
+
+func TestTLSControllerScopedStatusPreservesOtherAncestorsAndRemovesStaleOwnEntry(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*gatewayv1.Gateway, *gatewayv1.HTTPRoute, *gatewayv1.BackendTLSPolicy)
+	}{
+		{name: "route removed", change: func(_ *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, _ *gatewayv1.BackendTLSPolicy) {
+			route.Spec.ParentRefs = nil
+		}},
+		{name: "backend changed", change: func(_ *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, _ *gatewayv1.BackendTLSPolicy) {
+			route.Spec.Rules[0].BackendRefs[0].Name = otherName
+		}},
+		{name: "policy retargeted", change: func(_ *gatewayv1.Gateway, _ *gatewayv1.HTTPRoute, policy *gatewayv1.BackendTLSPolicy) {
+			policy.Spec.TargetRefs[0].Name = otherName
+		}},
+		{name: "route unsupported", change: func(_ *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, _ *gatewayv1.BackendTLSPolicy) {
+			route.Spec.Hostnames = []gatewayv1.Hostname{"unsupported.example.com"}
+		}},
+		{name: "listener changed", change: func(gateway *gatewayv1.Gateway, _ *gatewayv1.HTTPRoute, _ *gatewayv1.BackendTLSPolicy) {
+			gateway.Spec.Listeners[0].Protocol = gatewayv1.HTTPProtocolType
+		}},
+		{name: "gateway deleting", change: func(gateway *gatewayv1.Gateway, _ *gatewayv1.HTTPRoute, _ *gatewayv1.BackendTLSPolicy) {
+			now := metav1.Now()
+			gateway.DeletionTimestamp = &now
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, route, r, _ := tlsControllerFixture(t, 1)
+			var policy gatewayv1.BackendTLSPolicy
+			key := client.ObjectKey{Namespace: route.Namespace, Name: "api-tls"}
+			if err := c.Get(ctx, key, &policy); err != nil {
+				t.Fatal(err)
+			}
+			others := []gatewayv1.PolicyAncestorStatus{
+				{AncestorRef: gatewayv1.ParentReference{Name: "external"}, ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
+				{AncestorRef: gatewayv1.ParentReference{Name: gatewayv1.ObjectName(gateway.Name)}, ControllerName: "other.example.com/controller"},
+			}
+			policy.Status.Ancestors = others
+			if err := c.Status().Update(ctx, &policy); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, key, &policy); err != nil {
+				t.Fatal(err)
+			}
+			if len(policy.Status.Ancestors) != 3 || !reflect.DeepEqual(policy.Status.Ancestors[:2], others) {
+				t.Fatalf("shared/foreign ancestors lost on addition: %+v", policy.Status)
+			}
+			// Keep the current entry before other entries to detect reorder-only patches.
+			policy.Status.Ancestors = append(policy.Status.Ancestors[2:], others...)
+			if err := c.Status().Update(ctx, &policy); err != nil {
+				t.Fatal(err)
+			}
+			before := policy.DeepCopy()
+			if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, key, &policy); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(policy.Status, before.Status) || policy.ResourceVersion != before.ResourceVersion {
+				t.Fatalf("unchanged status caused a patch: before=%+v after=%+v", before, policy)
+			}
+			tt.change(gateway, route, &policy)
+			for _, object := range []client.Object{route, &policy} {
+				if err := c.Update(ctx, object); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, key, &policy); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(policy.Status.Ancestors, others) {
+				t.Fatalf("stale own ancestor retained or unrelated status changed: %+v", policy.Status)
+			}
+		})
+	}
+}
+
+func TestTLSControllerPreservesOperatorPolicyAndTracksSharedReferences(t *testing.T) {
 	ctx := context.Background()
 	c, gateway, route, r, provider := tlsControllerFixture(t, 2)
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
@@ -80,12 +263,13 @@ func TestTLSControllerProjectionSharedReferencesAndRevocation(t *testing.T) {
 		}
 	}
 	assertHTTPGatewayReadiness(t, c, gateway, true)
-	var policy gatewayv1alpha3.BackendTLSPolicy
-	policyKey := client.ObjectKey{Namespace: "store", Name: gatewayresolver.TLSProjectionName("api")}
+	var policy gatewayv1.BackendTLSPolicy
+	policyKey := client.ObjectKey{Namespace: "store", Name: "api-tls"}
 	if err := c.Get(ctx, policyKey, &policy); err != nil {
 		t.Fatal(err)
 	}
-	if len(policy.OwnerReferences) != 1 || policy.OwnerReferences[0].Kind != "ServiceImport" || len(policy.Status.Ancestors) != 1 ||
+	originalSpec := policy.Spec.DeepCopy()
+	if len(policy.OwnerReferences) != 0 || len(policy.Status.Ancestors) != 1 ||
 		policy.Status.Ancestors[0].AncestorRef.Name != gatewayv1.ObjectName(gateway.Name) {
 		t.Fatalf("hub policy ownership/status is not target/real Gateway based: %+v", policy)
 	}
@@ -98,7 +282,7 @@ func TestTLSControllerProjectionSharedReferencesAndRevocation(t *testing.T) {
 	if err := c.Update(ctx, route); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileTLSProjections(ctx); err != nil {
+	if err := r.reconcileTLSPolicies(ctx, shared); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, policyKey, &policy); err != nil {
@@ -111,7 +295,7 @@ func TestTLSControllerProjectionSharedReferencesAndRevocation(t *testing.T) {
 	if err := c.Update(ctx, route); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileTLSProjections(ctx); err != nil {
+	if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, policyKey, &policy); err != nil || len(policy.Status.Ancestors) != 1 || policy.Status.Ancestors[0].AncestorRef.Name != "shared" {
@@ -120,18 +304,40 @@ func TestTLSControllerProjectionSharedReferencesAndRevocation(t *testing.T) {
 	if err := c.Delete(ctx, route); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileTLSProjections(ctx); err != nil {
+	if err := r.reconcileTLSPolicies(ctx, shared); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Get(ctx, policyKey, &policy); !apierrors.IsNotFound(err) {
-		t.Fatalf("last ref retained projection: %v", err)
+	if err := c.Get(ctx, policyKey, &policy); err != nil || len(policy.Status.Ancestors) != 0 ||
+		!reflect.DeepEqual(originalSpec, &policy.Spec) || len(policy.OwnerReferences) != 0 {
+		t.Fatalf("last reference must not delete or adopt operator policy: %+v %v", policy, err)
 	}
 	if provider.calls == 0 {
 		t.Fatal("secure graph was never provisioned")
 	}
 }
 
-func TestTLSControllerLocalExclusionAndGlobalConflict(t *testing.T) {
+func TestTLSControllerCleansAncestorAfterGatewayDisappears(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+		t.Fatal(err)
+	}
+	var policy gatewayv1.BackendTLSPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "store", Name: "api-tls"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Status.Ancestors) != 0 || provider.calls != 0 || provider.withdrawals != 0 {
+		t.Fatalf("missing Gateway cleanup retained ancestry or invoked provisioning: %+v", policy.Status)
+	}
+}
+
+func TestTLSControllerDiscoveryExclusionAndInvalidHubPolicy(t *testing.T) {
 	ctx := context.Background()
 	c, gateway, _, r, provider := tlsControllerFixture(t, 2)
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
@@ -143,7 +349,7 @@ func TestTLSControllerLocalExclusionAndGlobalConflict(t *testing.T) {
 	if err := c.Get(ctx, key, &export); err != nil {
 		t.Fatal(err)
 	}
-	export.Spec.OriginTLS.Ready, export.Spec.OriginTLS.Reason = false, "PolicyNotExported"
+	export.Spec.PrivateLinkOrigin.Ready = false
 	if err := c.Update(ctx, &export); err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +364,12 @@ func TestTLSControllerLocalExclusionAndGlobalConflict(t *testing.T) {
 	if !strings.Contains(meta.FindStatusCondition(gateway.Status.Conditions, "Programmed").Message, "reduced capacity") {
 		t.Fatal("degradation hidden")
 	}
-	export.Spec.OriginTLS.Ready, export.Spec.OriginTLS.Reason, export.Spec.OriginTLS.Hostname = true, "Ready", "conflict.example.com"
-	if err := c.Update(ctx, &export); err != nil {
+	var policy gatewayv1.BackendTLSPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "store", Name: "api-tls"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Spec.Validation.Hostname = "*.example.com"
+	if err := c.Update(ctx, &policy); err != nil {
 		t.Fatal(err)
 	}
 	calls := provider.calls
@@ -172,24 +382,652 @@ func TestTLSControllerLocalExclusionAndGlobalConflict(t *testing.T) {
 	}
 }
 
-func TestTLSControllerNeverAdoptsForeignProjection(t *testing.T) {
+func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
+	for _, secure := range []bool{false, true} {
+		for _, namespaceRead := range []bool{false, true} {
+			t.Run(fmt.Sprintf("https=%t/namespace=%t", secure, namespaceRead), func(t *testing.T) {
+				ctx := context.Background()
+				var c client.Client
+				var gateway *gatewayv1.Gateway
+				var route *gatewayv1.HTTPRoute
+				var r *Reconciler
+				var provider *fakeHTTPProvisioner
+				if secure {
+					c, gateway, route, r, provider = tlsControllerFixture(t, 1)
+				} else {
+					c, gateway, route, r, provider = httpControllerFixture(t)
+					r.EnableOriginTLS = true
+				}
+				request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+				if _, err := r.Reconcile(ctx, request); err != nil {
+					t.Fatal(err)
+				}
+				assertHTTPGatewayReadiness(t, c, gateway, true)
+				failure := errors.New("injected early inventory read failure")
+				r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+					List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, routes := list.(*gatewayv1.HTTPRouteList); routes && !namespaceRead {
+							return failure
+						}
+						return cl.List(ctx, list, opts...)
+					},
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+						if _, namespace := object.(*corev1.Namespace); namespace && namespaceRead && key.Name == route.Namespace {
+							return failure
+						}
+						return cl.Get(ctx, key, object, opts...)
+					},
+				})
+				calls, withdrawals := provider.calls, provider.withdrawals
+				for attempt := 1; attempt <= 2; attempt++ {
+					if _, err := r.Reconcile(ctx, request); !errors.Is(err, failure) {
+						t.Fatalf("inventory error was lost: %v", err)
+					}
+					wantWithdrawals := withdrawals
+					if secure {
+						wantWithdrawals += attempt
+					}
+					if provider.calls != calls || provider.withdrawals != wantWithdrawals {
+						t.Fatalf("inventory failure reached provisioning or skipped suspension: calls=%d/%d withdrawals=%d/%d",
+							provider.calls, calls, provider.withdrawals, wantWithdrawals)
+					}
+					assertHTTPGatewayReadiness(t, c, gateway, false)
+				}
+			})
+		}
+	}
+}
+
+func TestTLSEarlyInventoryFailureDoesNotSuspendAfterOwnershipLoss(t *testing.T) {
 	ctx := context.Background()
 	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
-	foreign := &gatewayv1alpha3.BackendTLSPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: gatewayresolver.TLSProjectionName("api")}}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+		t.Fatal(err)
+	}
+	assertHTTPGatewayReadiness(t, c, gateway, true)
+	failure := errors.New("route inventory unavailable after finalizer removal")
+	r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, routes := list.(*gatewayv1.HTTPRouteList); !routes {
+				return cl.List(ctx, list, opts...)
+			}
+			current := gateway.DeepCopy()
+			current.Finalizers = nil
+			if err := c.Update(ctx, current); err != nil {
+				t.Fatal(err)
+			}
+			return failure
+		},
+	})
+	staging, err := r.stageGraph(ctx, gateway)
+	if !errors.Is(err, failure) || staging != nil || provider.withdrawals != 0 {
+		t.Fatalf("inventory failure bypassed current cleanup ownership: staging=%+v err=%v withdrawals=%d",
+			staging, err, provider.withdrawals)
+	}
+}
+
+func TestPreparationReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+	for _, tt := range []struct {
+		name                            string
+		policy, http, graphOnly, denied bool
+		failAt                          int
+		ownershipLoss                   string
+	}{
+		{name: "policy first revalidation", policy: true, failAt: 2},
+		{name: "policy final revalidation", policy: true, failAt: 3},
+		{name: "exports first revalidation", failAt: 2},
+		{name: "exports final revalidation", failAt: 3},
+		{name: "HTTP staging preserved", http: true, failAt: 2},
+		{name: "disabled graph staging preserved", graphOnly: true, failAt: 2},
+		{name: "finalizer lost", failAt: 2, ownershipLoss: "finalizer"},
+		{name: "generation changed", failAt: 2, ownershipLoss: "generation"},
+		{name: "suspension denied", policy: true, failAt: 2, denied: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			if tt.http {
+				c, gateway, _, r, provider = httpControllerFixture(t)
+				r.EnableOriginTLS = true
+			}
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+				t.Fatal(err)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			failure, denied := errors.New("preparation inventory unavailable"), errors.New("suspension denied")
+			if tt.denied {
+				provider.err = denied
+			}
+			stager := &fakeGraphStager{}
+			if tt.graphOnly {
+				r.HTTPProvisioner, r.GraphStager = nil, stager
+			}
+			reads := 0
+			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					var dependency bool
+					if tt.policy {
+						_, dependency = list.(*gatewayv1.BackendTLSPolicyList)
+					} else {
+						_, dependency = list.(*fleetnetv1alpha1.InternalServiceExportList)
+					}
+					if dependency {
+						reads++
+						if reads == tt.failAt {
+							if tt.ownershipLoss != "" {
+								current := gateway.DeepCopy()
+								if tt.ownershipLoss == "finalizer" {
+									current.Finalizers = nil
+								} else {
+									current.Generation++
+								}
+								if err := c.Update(ctx, current); err != nil {
+									t.Fatal(err)
+								}
+							}
+							return failure
+						}
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			staging, err := r.stageGraph(ctx, gateway)
+			if !errors.Is(err, failure) || reads != tt.failAt || provider.calls != 1 || stager.calls != 0 || staging == nil {
+				t.Fatalf("preparation failure was lost or reached provisioning: staging=%+v err=%v reads=%d calls=%d/%d",
+					staging, err, reads, provider.calls, stager.calls)
+			}
+			suspend := !tt.http && !tt.graphOnly && tt.ownershipLoss == ""
+			if suspend {
+				if provider.withdrawals != 1 || !staging.invalid || staging.suspension == nil {
+					t.Fatalf("late TLS uncertainty bypassed suspension: staging=%+v withdrawals=%d", staging, provider.withdrawals)
+				}
+			} else {
+				if provider.withdrawals != 0 || stager.suspensions != 0 {
+					t.Fatalf("inapplicable suspension reached provider: provider=%+v stager=%+v", provider, stager)
+				}
+				assertPreparationStagingPreserved(t, staging, gateway, failure, tt.graphOnly)
+			}
+			if tt.denied && (!errors.Is(err, denied) || !errors.Is(staging.err, denied)) {
+				t.Fatalf("preparation failure hid denied enforcement: staging=%+v err=%v", staging, err)
+			}
+			if tt.ownershipLoss == "generation" && !errors.Is(err, errProvisioningIntentChanged) {
+				t.Fatalf("preparation failure hid changed ownership: %v", err)
+			}
+		})
+	}
+}
+
+func TestWithdrawalRevalidationFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		policy, http, denied bool
+		ownershipLoss        string
+	}{
+		{name: "revoked policy then policy read failure", policy: true},
+		{name: "revoked policy then export read failure"},
+		{name: "HTTP read failure", http: true},
+		{name: "finalizer lost", ownershipLoss: "finalizer"},
+		{name: "generation changed", ownershipLoss: "generation"},
+		{name: "suspension denied", policy: true, denied: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			if tt.http {
+				c, gateway, _, r, provider = httpControllerFixture(t)
+				r.EnableOriginTLS = true
+			}
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+			if _, err := r.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			if tt.http {
+				var export fleetnetv1alpha1.InternalServiceExport
+				if err := c.Get(ctx, client.ObjectKey{Namespace: ownershipExportNamespace, Name: "store-api"}, &export); err != nil {
+					t.Fatal(err)
+				}
+				export.Spec.PrivateLinkOrigin.Ready = false
+				if err := c.Update(ctx, &export); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := c.Delete(ctx, hubTLSBackendPolicy("store", "api")); err != nil {
+				t.Fatal(err)
+			}
+			failure, denied := errors.New("withdrawal revalidation inventory unavailable"), errors.New("suspension denied")
+			if tt.denied {
+				provider.err = denied
+			}
+			reads := 0
+			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					var dependency bool
+					if tt.policy {
+						_, dependency = list.(*gatewayv1.BackendTLSPolicyList)
+					} else {
+						_, dependency = list.(*fleetnetv1alpha1.InternalServiceExportList)
+					}
+					if dependency {
+						reads++
+						if reads == 2 {
+							if tt.ownershipLoss != "" {
+								current := gateway.DeepCopy()
+								if tt.ownershipLoss == "finalizer" {
+									current.Finalizers = nil
+								} else {
+									current.Generation++
+								}
+								if err := c.Update(ctx, current); err != nil {
+									t.Fatal(err)
+								}
+							}
+							return failure
+						}
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			_, err := r.Reconcile(ctx, request)
+			if !errors.Is(err, failure) {
+				t.Fatalf("withdrawal revalidation error was lost: %v", err)
+			}
+			wantWithdrawals := 0
+			if !tt.http && tt.ownershipLoss == "" {
+				wantWithdrawals = 1
+			}
+			if provider.calls != 1 || provider.withdrawals != wantWithdrawals {
+				t.Fatalf("withdrawal revalidation bypassed isolation or ownership: calls=%d withdrawals=%d/%d",
+					provider.calls, provider.withdrawals, wantWithdrawals)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, false)
+			if tt.denied && !errors.Is(err, denied) {
+				t.Fatalf("withdrawal failure hid denied enforcement: %v", err)
+			}
+			if tt.ownershipLoss == "generation" && !errors.Is(err, errProvisioningIntentChanged) {
+				t.Fatalf("withdrawal failure hid changed ownership: %v", err)
+			}
+		})
+	}
+}
+
+func assertPreparationStagingPreserved(t *testing.T, staging *gatewayStaging, gateway *gatewayv1.Gateway, failure error, graphOnly bool) {
+	t.Helper()
+	if staging.invalid || staging.model.UID != string(gateway.UID) || !errors.Is(staging.err, failure) ||
+		(staging.http == nil) != graphOnly {
+		t.Fatalf("inapplicable suspension replaced preparation staging: %+v", staging)
+	}
+}
+
+func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+	failure, denied, patchDenied := errors.New("post-provider inventory unavailable"),
+		errors.New("suspension denied"), errors.New("status patch denied")
+	for _, tt := range []struct {
+		name                            string
+		policy, http, conflict          bool
+		denied, recoverOnRetry          bool
+		loseFinalizer, changeGeneration bool
+		failAt                          int
+		patchErr                        error
+	}{
+		{name: "policy ready revalidation", policy: true, failAt: 2},
+		{name: "exports ready revalidation", failAt: 2},
+		{name: "exports status resolution", failAt: 1},
+		{name: "status conflict", policy: true, conflict: true, failAt: 2},
+		{name: "status patch denied", patchErr: patchDenied, failAt: 2},
+		{name: "HTTP unchanged", http: true, failAt: 2},
+		{name: "finalizer lost", failAt: 2, loseFinalizer: true},
+		{name: "generation changed", failAt: 2, changeGeneration: true},
+		{name: "suspension denied", denied: true, failAt: 2},
+		{name: "retry revalidates current intent", policy: true, conflict: true, recoverOnRetry: true, failAt: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			if tt.http {
+				c, gateway, _, r, provider = httpControllerFixture(t)
+				r.EnableOriginTLS = true
+			}
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+			if _, err := r.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			reads, patches := 0, 0
+			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					var dependency bool
+					if tt.policy {
+						_, dependency = list.(*gatewayv1.BackendTLSPolicyList)
+					} else {
+						_, dependency = list.(*fleetnetv1alpha1.InternalServiceExportList)
+					}
+					// Only reads after the second provider call can fail.
+					if !dependency || provider.calls != 2 {
+						return cl.List(ctx, list, opts...)
+					}
+					reads++
+					if reads == tt.failAt {
+						loseTLSCleanupOwnership(t, c, gateway, tt.loseFinalizer, tt.changeGeneration)
+						if tt.denied {
+							provider.err = denied
+						}
+					}
+					if reads >= tt.failAt && (!tt.recoverOnRetry || reads == tt.failAt) {
+						return failure
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			r.Client = postProviderStatusClient(t, c, provider, tt.conflict, tt.patchErr, &patches)
+			_, err := r.Reconcile(ctx, request)
+			if tt.recoverOnRetry {
+				if err != nil || provider.withdrawals != 0 || patches != 1 || reads != 4 {
+					t.Fatalf("successful retry lost valid readiness: err=%v withdrawals=%d patches=%d reads=%d", err, provider.withdrawals, patches, reads)
+				}
+				assertHTTPGatewayReadiness(t, c, gateway, true)
+				return
+			}
+			if !errors.Is(err, failure) || reads < tt.failAt || provider.calls != 2 {
+				t.Fatalf("post-provider failure was lost or provisioning repeated: err=%v reads=%d calls=%d", err, reads, provider.calls)
+			}
+			wantWithdrawals := 0
+			if !tt.http && !tt.loseFinalizer && !tt.changeGeneration {
+				wantWithdrawals = 1
+			}
+			if provider.withdrawals != wantWithdrawals || (tt.conflict && patches != 2) {
+				t.Fatalf("post-provider failure bypassed isolation or retried suspension: withdrawals=%d/%d patches=%d",
+					provider.withdrawals, wantWithdrawals, patches)
+			}
+			// A denied status patch retains old readiness, but must not prevent suspension.
+			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
+			assertPostProviderErrors(t, err, provider.err, tt.patchErr, tt.changeGeneration)
+		})
+	}
+}
+
+func assertPostProviderErrors(t *testing.T, err, suspensionErr, patchErr error, generationChanged bool) {
+	t.Helper()
+	if (suspensionErr != nil && !errors.Is(err, suspensionErr)) || (patchErr != nil && !errors.Is(err, patchErr)) ||
+		(generationChanged && !errors.Is(err, errProvisioningIntentChanged)) {
+		t.Fatalf("post-provider failure hid enforcement/ownership/status error: %v", err)
+	}
+}
+
+func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
+	denied, patchDenied := errors.New("suspension denied"), errors.New("status patch denied")
+	for _, tt := range []struct {
+		name                            string
+		update, conflict, denied        bool
+		loseFinalizer, changeGeneration bool
+		patchErr                        error
+	}{
+		{name: "deleted policy"},
+		{name: "updated policy", update: true},
+		{name: "status conflict", conflict: true},
+		{name: "status patch denied", patchErr: patchDenied},
+		{name: "finalizer lost", loseFinalizer: true},
+		{name: "different Gateway generation", changeGeneration: true},
+		{name: "suspension denied", denied: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+			if _, err := r.Reconcile(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			changed, patches := false, 0
+			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					_, policies := list.(*gatewayv1.BackendTLSPolicyList)
+					// Mutate only the first policy read after the provider has returned.
+					if policies && provider.calls == 2 && !changed {
+						changed = true
+						policy := hubTLSBackendPolicy("store", "api")
+						if err := cl.Get(ctx, client.ObjectKeyFromObject(policy), policy); err != nil {
+							t.Fatal(err)
+						}
+						if tt.update {
+							policy.Spec.Validation.Hostname, policy.Generation = renewedTLSHostname, policy.Generation+1
+							if err := cl.Update(ctx, policy); err != nil {
+								t.Fatal(err)
+							}
+						} else if err := cl.Delete(ctx, policy); err != nil {
+							t.Fatal(err)
+						}
+						loseTLSCleanupOwnership(t, c, gateway, tt.loseFinalizer, tt.changeGeneration)
+						if tt.denied {
+							provider.err = denied
+						}
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			r.Client = postProviderStatusClient(t, c, provider, tt.conflict, tt.patchErr, &patches)
+			_, err := r.Reconcile(ctx, request)
+			if !tt.changeGeneration && !errors.Is(err, errProvisioningIntentChanged) {
+				t.Fatalf("observed HTTPS revocation was not surfaced: %v", err)
+			}
+			if tt.changeGeneration && err != nil {
+				t.Fatalf("unrelated generation was treated as the staged intent: %v", err)
+			}
+			wantWithdrawals := 1
+			if tt.loseFinalizer || tt.changeGeneration {
+				wantWithdrawals = 0
+			}
+			if !changed || provider.calls != 2 || provider.withdrawals != wantWithdrawals {
+				t.Fatalf("revocation skipped isolation or ownership checks: changed=%t calls=%d withdrawals=%d/%d",
+					changed, provider.calls, provider.withdrawals, wantWithdrawals)
+			}
+			if tt.conflict && patches != 2 {
+				t.Fatalf("status conflict did not exercise a retry: patches=%d", patches)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
+			assertPostProviderErrors(t, err, provider.err, tt.patchErr, false)
+		})
+	}
+}
+
+func TestMissingPostProviderModelPreservesUnrelatedResults(t *testing.T) {
+	for _, scenario := range []string{"HTTP", "TLS disabled", "provider pending", "provider failed", "different UID", "different generation"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			if scenario == "HTTP" {
+				c, gateway, _, r, provider = httpControllerFixture(t)
+				r.EnableOriginTLS = true
+			}
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+				t.Fatal(err)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			staging := &gatewayStaging{uid: gateway.UID, generation: gateway.Generation, model: provider.model,
+				http: &provider.progress}
+			switch scenario {
+			case "TLS disabled":
+				r.EnableOriginTLS = false
+			case "provider pending":
+				staging.http.State = "Pending"
+			case "provider failed":
+				staging.err = errors.New("provider failed")
+			case "different UID":
+				gateway.UID = "replacement"
+			case "different generation":
+				gateway.Generation++
+			}
+			before := gateway.DeepCopy()
+			applied, err := r.applyHTTPPreviewStatus(context.Background(), gateway, nil, staging)
+			if applied || err != nil || !reflect.DeepEqual(before.Status, gateway.Status) || provider.withdrawals != 0 {
+				t.Fatalf("unrelated result changed behavior: applied=%t err=%v status=%+v withdrawals=%d",
+					applied, err, gateway.Status, provider.withdrawals)
+			}
+		})
+	}
+}
+
+func postProviderStatusClient(t *testing.T, c client.Client, provider *fakeHTTPProvisioner,
+	conflict bool, patchErr error, patches *int) client.Client {
+	t.Helper()
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, resource string, object client.Object,
+			patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if resource != "status" {
+				return cl.SubResource(resource).Patch(ctx, object, patch, opts...)
+			}
+			if _, target := object.(*gatewayv1.Gateway); !target {
+				return cl.SubResource(resource).Patch(ctx, object, patch, opts...)
+			}
+			*patches++
+			if provider.withdrawals != 0 {
+				t.Fatal("external suspension ran inside the status retry")
+			}
+			if patchErr != nil {
+				return patchErr
+			}
+			if conflict && *patches == 1 {
+				return apierrors.NewConflict(schema.GroupResource{Resource: ownershipGatewayResource}, object.GetName(), errors.New("conflict"))
+			}
+			return cl.SubResource(resource).Patch(ctx, object, patch, opts...)
+		},
+	})
+}
+
+func loseTLSCleanupOwnership(t *testing.T, c client.Client, gateway *gatewayv1.Gateway, loseFinalizer, changeGeneration bool) {
+	t.Helper()
+	if !loseFinalizer && !changeGeneration {
+		return
+	}
+	current := gateway.DeepCopy()
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(gateway), current); err != nil {
+		t.Fatal(err)
+	}
+	if loseFinalizer {
+		current.Finalizers = nil
+	} else {
+		current.Generation++
+	}
+	if err := c.Update(context.Background(), current); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTLSControllerRejectsFrontendClientValidation(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, provider := tlsControllerFixture(t, 2)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	assertHTTPGatewayReadiness(t, c, gateway, true)
+	gateway.Spec.TLS = &gatewayv1.GatewayTLSConfig{Frontend: &gatewayv1.FrontendTLSConfig{
+		Default: gatewayv1.TLSConfig{Validation: &gatewayv1.FrontendTLSValidation{
+			CACertificateRefs: []gatewayv1.ObjectReference{{Group: "", Kind: "ConfigMap", Name: "client-ca"}},
+		}},
+	}}
+	if err := c.Update(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	calls := provider.calls
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	assertHTTPGatewayReadiness(t, c, gateway, false)
+	accepted := meta.FindStatusCondition(gateway.Status.Listeners[0].Conditions, "Accepted")
+	if accepted == nil || accepted.Status != metav1.ConditionFalse || !strings.Contains(accepted.Message, "spec.tls") {
+		t.Fatalf("unsupported frontend client validation was not reported: %+v", accepted)
+	}
+	if provider.calls != calls || provider.withdrawals == 0 {
+		t.Fatal("frontend client validation was silently discarded instead of withdrawing HTTPS")
+	}
+}
+
+func TestTLSControllerAppliesHubPolicyUpdatesAndWithdrawsOnDeletion(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, provider := tlsControllerFixture(t, 2)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	var policy gatewayv1.BackendTLSPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "store", Name: "api-tls"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Spec.Validation.Hostname, policy.Generation = renewedTLSHostname, 2
+	if err := c.Update(ctx, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	backend := provider.model.Routes[0].Rules[0].Backends[0]
+	if backend.TLSHostname != renewedTLSHostname || backend.TLSProvenance != "operator-policy:2" {
+		t.Fatalf("provider retained stale hub intent: %+v", backend)
+	}
+	if err := c.Delete(ctx, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	assertHTTPGatewayReadiness(t, c, gateway, false)
+	if provider.withdrawals == 0 {
+		t.Fatal("deleting the hub policy did not withdraw HTTPS")
+	}
+	var service fleetnetv1alpha1.ServiceImport
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "store", Name: "api"}, &service); err != nil || len(service.Status.Clusters) != 2 {
+		t.Fatalf("TLS withdrawal changed baseline MCS membership: %+v %v", service.Status, err)
+	}
+}
+
+func TestTLSControllerDoesNotAcceptMissingPolicyTarget(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, _ := tlsControllerFixture(t, 1)
+	service := &fleetnetv1alpha1.ServiceImport{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "api"}}
+	if err := c.Delete(ctx, service); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileTLSPolicies(ctx, gateway); err != nil {
+		t.Fatal(err)
+	}
+	var policy gatewayv1.BackendTLSPolicy
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "store", Name: "api-tls"}, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Status.Ancestors) != 1 {
+		t.Fatalf("missing policy target diagnostics: %+v", policy.Status)
+	}
+	accepted := meta.FindStatusCondition(policy.Status.Ancestors[0].Conditions, "Accepted")
+	if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != tlsPolicyTargetNotFound {
+		t.Fatalf("nonexistent target was accepted: %+v", accepted)
+	}
+}
+
+func TestTLSControllerRejectsCompetingOperatorPoliciesWithoutMutatingSpecs(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	foreign := hubTLSBackendPolicy("store", "api")
+	foreign.Name, foreign.UID, foreign.Generation = "competing", "competing", 1
 	if err := c.Create(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err == nil {
-		t.Fatal("foreign policy collision hidden")
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+		t.Fatal(err)
 	}
 	if provider.calls != 0 {
-		t.Fatal("foreign projection authorized traffic")
+		t.Fatal("competing hub policies authorized traffic")
 	}
-	var current gatewayv1alpha3.BackendTLSPolicy
+	var current gatewayv1.BackendTLSPolicy
 	if err := c.Get(ctx, client.ObjectKeyFromObject(foreign), &current); err != nil {
 		t.Fatal(err)
 	}
-	if len(current.OwnerReferences) != 0 || len(current.Spec.TargetRefs) != 0 {
+	if len(current.OwnerReferences) != 0 || !reflect.DeepEqual(current.Spec, foreign.Spec) {
 		t.Fatal("foreign policy was mutated")
+	}
+	if len(current.Status.Ancestors) != 1 {
+		t.Fatalf("competing policy lacks Gateway diagnostics: %+v", current.Status)
+	}
+	accepted := meta.FindStatusCondition(current.Status.Ancestors[0].Conditions, "Accepted")
+	if accepted == nil || accepted.Status != metav1.ConditionFalse || accepted.Reason != "Conflicted" {
+		t.Fatalf("competing policy not reported as conflicted: %+v", accepted)
 	}
 }

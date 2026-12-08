@@ -162,7 +162,8 @@ func (p *BackendProvisioner) observeRoots(ctx context.Context, owner GatewayOwne
 	}
 	ready, err := profileReadyForChildren(profile.Profile)
 	if err != nil || !ready {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		// Retain the owned profile so HTTPS can isolate an endpoint despite unready roots.
+		return profile.Profile, armcdn.AFDEndpoint{}, false, err
 	}
 	if err := ctx.Err(); err != nil {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
