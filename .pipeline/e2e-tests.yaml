@@ -11,6 +11,14 @@ parameters:
   - name: serviceConnection
     type: string
     default: 'aks-devinfra-fleet-networking-e2e-wif'
+  - name: azureSubscriptionId
+    displayName: Azure subscription ID (use-pipeline-variable keeps AZURE_SUBSCRIPTION_ID)
+    type: string
+    default: 'use-pipeline-variable'
+  - name: originTLSHostname
+    displayName: Origin TLS hostname (use-pipeline-variable keeps ORIGIN_TLS_HOSTNAME)
+    type: string
+    default: 'use-pipeline-variable'
   - name: afdOnly
     type: boolean
     default: false
@@ -64,6 +72,12 @@ parameters:
           ENABLE_AZURE_FRONT_DOOR: 'true'
           E2E_JOB_TIMEOUT: 900
           E2E_TEST_TIMEOUT: 610
+
+variables:
+  ${{ if ne(parameters.azureSubscriptionId, 'use-pipeline-variable') }}:
+    AZURE_SUBSCRIPTION_ID: ${{ parameters.azureSubscriptionId }}
+  ${{ if ne(parameters.originTLSHostname, 'use-pipeline-variable') }}:
+    ORIGIN_TLS_HOSTNAME: ${{ parameters.originTLSHostname }}
 
 pool:
   vmImage: ubuntu-24.04
@@ -120,7 +134,10 @@ jobs:
 
         - bash: |
             set -euo pipefail
-            : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID as a non-secret ADO pipeline variable}"
+            : "${AZURE_SUBSCRIPTION_ID:?Set azureSubscriptionId or the non-secret AZURE_SUBSCRIPTION_ID pipeline variable}"
+            if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+              : "${ORIGIN_TLS_HOSTNAME:?Set originTLSHostname or the non-secret ORIGIN_TLS_HOSTNAME pipeline variable}"
+            fi
             for tool in az docker helm kubectl jq yq make timeout sha256sum openssl base64; do
               command -v "$tool"
             done

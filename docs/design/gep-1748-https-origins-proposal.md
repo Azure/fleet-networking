@@ -1,10 +1,11 @@
 # Proposal: End-to-end TLS with HTTPS private origins for GEP-1748
 
-**Status: experimental implementation on this branch; not released or live-certified.** Based on merged commit
+**Status: experimental implementation on this branch; not released or production-certified.** Based on merged commit
 `4f80e9e42de24d3a775d2f877fd27b51185fde7e`. This is an end-to-end TLS extension
 of the [customer how-to](../howtos/gateway-api-afd-configuration.md), not an
 production-readiness claim. The contract below remains the engineering acceptance
-baseline; the complete live scenario matrix is not established by offline tests.
+baseline; neither offline tests nor the scoped live proof establish the complete
+live scenario matrix.
 
 ### Implementation and rollout
 
@@ -35,8 +36,9 @@ baseline; the complete live scenario matrix is not established by offline tests.
   pinned AKV backing secret with its existing service connection; no serving
   identity federation or CSI is required for this fixture. Keys and AKV
   credentials never enter controllers or the hub.
-  See the [fixture runbook](../../test/https-origins-certificates.md).
-  It has not been run against live Azure for this change.
+  The scoped HTTPS proof has passed against live Azure; see the
+  [fixture runbook](../../test/https-origins-certificates.md#observed-live-validation)
+  for the tested commit, evidence and remaining coverage limits.
 
 **Audience:** Engineering and design reviewers. Customer prerequisites, manifests,
 ownership checklist and diagnostic steps belong in the

@@ -79,6 +79,79 @@ func TestHTTPSPipelineParametersAndSecretDelivery(t *testing.T) {
 	}
 }
 
+func TestHTTPSPipelineRunInputBindings(t *testing.T) {
+	var pipeline struct {
+		Parameters []struct {
+			Name, Type string
+			Default    interface{}
+		}
+		Variables map[string]map[string]string
+	}
+	data := readAFDFile(t, filepath.Join("..", "..", ".pipeline", "e2e-tests.yaml"))
+	if err := yaml.Unmarshal([]byte(data), &pipeline); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"azureSubscriptionId", "originTLSHostname"} {
+		found := false
+		for _, parameter := range pipeline.Parameters {
+			if parameter.Name == name {
+				found = true
+				if parameter.Type != "string" || parameter.Default != "use-pipeline-variable" {
+					t.Fatalf("%s must be a non-secret string parameter that preserves existing variable-based runs", name)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing pipeline parameter %s", name)
+		}
+	}
+	for parameter, variable := range map[string]string{
+		"azureSubscriptionId": "AZURE_SUBSCRIPTION_ID",
+		"originTLSHostname":   "ORIGIN_TLS_HOSTNAME",
+	} {
+		condition := "${{ if ne(parameters." + parameter + ", 'use-pipeline-variable') }}"
+		if pipeline.Variables[condition][variable] != "${{ parameters."+parameter+" }}" {
+			t.Fatalf("%s must override %s only when explicitly supplied", parameter, variable)
+		}
+	}
+}
+
+func TestHTTPSPipelinePrerequisiteInputs(t *testing.T) {
+	var script string
+	for _, step := range certificatePipelineSteps(t) {
+		if step.DisplayName == "Check E2E prerequisites" {
+			var found bool
+			script, _, found = strings.Cut(step.Bash, "for tool in ")
+			if !found {
+				t.Fatal("prerequisite validation must precede tool checks and downloads")
+			}
+		}
+	}
+	if script == "" {
+		t.Fatal("pipeline prerequisite validation not found")
+	}
+	for _, tt := range []struct {
+		name, subscription, hostname, proof, want string
+		fails                                     bool
+	}{
+		{"missing subscription", "", "", "false", "azureSubscriptionId", true},
+		{"HTTPS missing hostname", "test-subscription", "", enabled, "originTLSHostname", true},
+		{"HTTP without hostname", "test-subscription", "", "false", "validated", false},
+		{"HTTPS with hostname", "test-subscription", "origin.example.com", enabled, "validated", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			afdTestEnvironment(t)
+			t.Setenv("AZURE_SUBSCRIPTION_ID", tt.subscription)
+			t.Setenv("ORIGIN_TLS_HOSTNAME", tt.hostname)
+			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", tt.proof)
+			output, err := runAFDScript(t, "-c", script+"printf 'validated\\n'\n")
+			if (err != nil) != tt.fails || !strings.Contains(output, tt.want) {
+				t.Fatalf("prerequisite inputs: %v %s", err, output)
+			}
+		})
+	}
+}
+
 func TestHTTPSMemberSetupDoesNotProvisionServingIdentity(t *testing.T) {
 	for _, proof := range []string{"false", enabled} {
 		t.Run(proof, func(t *testing.T) {

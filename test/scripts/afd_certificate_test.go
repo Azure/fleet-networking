@@ -22,6 +22,7 @@ import (
 
 type certificatePipelineStep struct {
 	Task, DisplayName, Condition string
+	Bash                         string
 	Inputs                       struct {
 		InlineScript, AzureSubscription string
 	}

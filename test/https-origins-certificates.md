@@ -1,6 +1,6 @@
 # First-party certificate fixtures for end-to-end AFD TLS
 
-**Status: experimental fixture implemented; live Azure validation not run.**
+**Status: experimental fixture; scoped HTTPS proof passed live, not production-certified.**
 Use this guide with the [engineering scenario matrix](../docs/design/gep-1748-https-origins-proposal.md#e2e-testing-requirements)
 and [E2E environment guide](README.md). Obtain explicit authorization for the
 subscription, resource group, Kubernetes contexts, certificate/DNS operations
@@ -14,6 +14,22 @@ HTTPS, member TLS/SNI and real probe logs, exact Private Link approvals, no HTTP
 fallback/redirect, metadata-only single-member opt-out, observed origin isolation,
 healthy-member delivery, all-ineligible withdrawal and owned cleanup. This is not
 a claim that the entire engineering scenario matrix has been proven live.
+
+## Observed live validation
+
+On 2026-12-08, Azure CI run `195222105` at commit `280a619` succeeded:
+the selected `afd-private-https-proof` spec passed, with 1 of 45 specs run and
+44 skipped. It verified exact Private Link approvals, the enabled HTTPS graph,
+both TLS hops and member probe evidence, no HTTP fallback, sustained isolation
+after one member's annotation-only opt-out, all-ineligible withdrawal and owned
+cleanup. Agent logs were published and the pipeline resource cleanup completed.
+
+The HTTPS suite, including fixture cleanup, took about 81 minutes 31 seconds;
+the full pipeline took about 2 hours 21 minutes. These are single-run
+observations, not a propagation SLA or a guarantee for future runs.
+This proof does not certify the full failure/rotation scenario matrix or
+production readiness. It predates the subscription/hostname run-parameter
+wiring and does not validate that later CI change.
 
 ## Executable fixture interface
 
@@ -66,8 +82,10 @@ or `example.com`; a Common Name alone is insufficient. Keep the approved origin
 identity and certificate aligned rather than selecting an arbitrary SAN or
 disabling validation.
 
-Set `afdOnly=true` and `enableOriginTLS=true` in the existing pipeline and supply
-the hostname as described in the
+Set `afdOnly=true` and `enableOriginTLS=true` in the existing pipeline. Supply
+`azureSubscriptionId` and `originTLSHostname` as run parameters, or leave their
+`use-pipeline-variable` defaults to reuse saved non-secret `AZURE_SUBSCRIPTION_ID`
+and `ORIGIN_TLS_HOSTNAME` pipeline variables, as described in the
 [pipeline instructions](README.md#afd-https-in-the-existing-azure-pipeline).
 Only the existing runner/service connection needs AKV secret-read permission
 and network access. No serving-identity tenant/client/name/resource-ID variables,

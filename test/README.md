@@ -42,7 +42,8 @@ The pipeline parameters `originKeyVaultName`, `originCertificateSecretName` and
 supplied `akse2efleetkeyvault` / `fleet-e2e-afd-custom-domain-cert` secret at its
 explicit pinned version, not `latest`. Override all three when using another
 approved fixture. Pinning is not proof of access or validity: the authorized CI
-connection must verify that version before any setup. No full live pass is claimed.
+connection must verify that version before any setup. This preflight alone does
+not establish live TLS delivery.
 
 The check streams the Base64 PKCS12 secret through OpenSSL and validates its
 private key, without printing or saving private material. Read, decode, PFX and
@@ -59,14 +60,45 @@ installed-controller `afd-private-https-proof`. Both parameters default to
 `false`: the normal matrix and its HTTP AFD behavior are unchanged. Enabling
 HTTPS without `afdOnly` still runs the other, unchanged scenarios.
 
-Set the additional **non-secret** ADO variable `ORIGIN_TLS_HOSTNAME` to the
-approved precise DNS SAN on the pinned certificate. ADO can receive this as a
-per-run variable where queue-time overrides are permitted; no real environment
-identifiers need to be committed to YAML. The old serving-identity tenant,
-client, name and ARM-resource-ID variables are no longer used.
+Set the **non-secret** run parameters `azureSubscriptionId` to the approved test
+subscription and `originTLSHostname` to the approved precise DNS SAN on the pinned
+certificate. They populate `AZURE_SUBSCRIPTION_ID` and `ORIGIN_TLS_HOSTNAME`
+without committing real environment values to YAML. The subscription must match
+the selected service connection; setup checks this before provisioning.
 
-Keep the existing `AZURE_SUBSCRIPTION_ID` configuration and approved AKV reference
-parameters. The job chooses `ORIGIN_TLS_NAMESPACE=https-proof-<E2E_RUN_ID>`; do not
+Both parameters default to `use-pipeline-variable`, which leaves the existing
+ADO pipeline variables unchanged. To avoid entering the values on every run,
+save `AZURE_SUBSCRIPTION_ID` and `ORIGIN_TLS_HOSTNAME` as non-secret pipeline
+variables once and leave the parameter defaults selected. A variable group is
+not required. HTTP-only jobs do not require an origin hostname. The old
+serving-identity tenant, client, name and ARM-resource-ID variables are no longer
+used.
+
+To save these values in ADO without changing the YAML:
+
+1. Open **Pipelines > fleet-networking > Edit**. Seeing `.pipeline/e2e-tests.yaml`
+   in the pipeline editor is expected; do not edit the file to save variables.
+2. Select **Variables** in the editor toolbar, then add or update
+   `AZURE_SUBSCRIPTION_ID` and `ORIGIN_TLS_HOSTNAME`. Enter the names without
+   `$()` and leave **Keep this value secret** unchecked. Alternatively, open
+   **More actions > Triggers > Variables**.
+3. Save the pipeline variables. Do not create a variable group; the YAML does
+   not reference one.
+4. Select **Run pipeline**, choose the branch containing these changes, enable
+   `afdOnly` and `enableOriginTLS`, and leave `azureSubscriptionId` and
+   `originTLSHostname` at `use-pipeline-variable`. Keep the approved service
+   connection and pinned certificate parameters selected.
+
+The [fixture runbook](https-origins-certificates.md#observed-live-validation)
+records a successful scoped live proof. Its HTTPS suite, including fixture
+cleanup, took approximately 81 minutes; the full pipeline took approximately
+2 hours 21 minutes. These are observations from one run, not timeout settings or
+completion guarantees: AFD propagation and cleanup duration vary. An active
+task's log might not yet be exposed by the log API; use the ADO live console for
+current phase output rather than treating an old published log as a stalled test.
+
+Keep the approved AKV reference parameters.
+The job chooses `ORIGIN_TLS_NAMESPACE=https-proof-<E2E_RUN_ID>`; do not
 precreate that namespace. Member setup no longer enables CSI, OIDC or Workload
 Identity for this fixture. It neither looks up the pipeline managed identity nor
 creates, lists or deletes its federated credentials. No additional managed
