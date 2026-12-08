@@ -58,6 +58,14 @@ if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true &&
   echo "error: HTTPS proof requires TLS capability and does not support retained secret fixtures" >&2
   return 1
 fi
+if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+  for required in ORIGIN_TLS_NAMESPACE ORIGIN_TLS_HOSTNAME; do
+    if [[ -z "${!required:-}" ]]; then
+      echo "error: HTTPS Secret proof requires ${required}" >&2
+      return 1
+    fi
+  done
+fi
 
 if [[ "$ENABLE_AZURE_FRONT_DOOR" != true && "$ENABLE_AZURE_FRONT_DOOR" != false ]]; then
   echo "error: ENABLE_AZURE_FRONT_DOOR must be true or false" >&2

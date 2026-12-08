@@ -28,6 +28,84 @@ az account set --subscription "${AZURE_SUBSCRIPTION_ID}"
 The setup builds and pushes test images, creates an Azure Container Registry and AKS clusters, and
 assigns Azure roles. Use a test subscription rather than a production subscription.
 
+### AFD certificate-access preflight in Azure Pipelines
+
+Only AFD jobs run the streaming private-key access check, before E2E setup.
+The existing service connection must already have data-plane read access to the
+certificate's backing secret; Contributor on the E2E resource group does not
+grant AKV secret access, and the pipeline does not add Key Vault permissions.
+This preserves the shared-resource-group boundaries introduced in #460.
+
+The pipeline parameters `originKeyVaultName`, `originCertificateSecretName` and
+`originCertificateSecretVersion` populate `ORIGIN_AKV_NAME`,
+`ORIGIN_AKV_CERT_NAME` and `ORIGIN_AKV_CERT_VERSION`. Their defaults identify the
+supplied `akse2efleetkeyvault` / `fleet-e2e-afd-custom-domain-cert` secret at its
+explicit pinned version, not `latest`. Override all three when using another
+approved fixture. Pinning is not proof of access or validity: the authorized CI
+connection must verify that version before any setup. No full live pass is claimed.
+
+The check streams the Base64 PKCS12 secret through OpenSSL and validates its
+private key, without printing or saving private material. Read, decode, PFX and
+key-check failures fail the job before setup; non-AFD jobs skip the secret read.
+This is not proof of certificate name/trust/chain suitability or working
+end-to-end TLS. HTTPS tests separately download the same pinned version
+immediately before use and deliver member-local Kubernetes TLS Secrets.
+
+### AFD HTTPS in the existing Azure Pipeline
+
+Use the existing definition 489143 and the branch containing these changes.
+Set `afdOnly=true` to skip non-AFD jobs and `enableOriginTLS=true` to enable the
+installed-controller `afd-private-https-proof`. Both parameters default to
+`false`: the normal matrix and its HTTP AFD behavior are unchanged. Enabling
+HTTPS without `afdOnly` still runs the other, unchanged scenarios.
+
+Set the additional **non-secret** ADO variable `ORIGIN_TLS_HOSTNAME` to the
+approved precise DNS SAN on the pinned certificate. ADO can receive this as a
+per-run variable where queue-time overrides are permitted; no real environment
+identifiers need to be committed to YAML. The old serving-identity tenant,
+client, name and ARM-resource-ID variables are no longer used.
+
+Keep the existing `AZURE_SUBSCRIPTION_ID` configuration and approved AKV reference
+parameters. The job chooses `ORIGIN_TLS_NAMESPACE=https-proof-<E2E_RUN_ID>`; do not
+precreate that namespace. Member setup no longer enables CSI, OIDC or Workload
+Identity for this fixture. It neither looks up the pipeline managed identity nor
+creates, lists or deletes its federated credentials. No additional managed
+identity permissions are needed.
+
+Inside the existing authenticated test task, `origin-tls-e2e.sh` downloads the
+pinned Base64 PKCS12 backing secret using the service connection's existing
+AKV access. The vault can live outside the test subscription/RG; its globally
+unique name identifies the data-plane endpoint. OpenSSL extracts the
+key-associated leaf first, then appends the CA certificates rather than assuming
+PKCS12 bag order is TLS chain order. It writes the complete certificate chain
+and matching private key to owner-only files in a private
+agent-temporary directory outside the checkout and log artifacts. The files
+exist only for the test invocation, not the provisioning phase. Exit and
+interrupt/termination traps remove the generated files/directory, including
+on download, conversion or test failure. Abrupt agent loss relies on disposable
+agent cleanup.
+
+The Go runner creates immutable `kubernetes.io/tls` Secrets only in the freshly
+created member namespaces and mounts them read-only into the application.
+The hub and Fleet controllers never receive serving keys or AKV credentials.
+This intentionally stores keys in member-cluster Kubernetes Secret storage;
+restrict namespace/Secret access and retain platform encryption safeguards.
+No key material belongs in environment-variable values, command arguments,
+logs, artifacts or committed/rendered manifests.
+
+No vault, certificate, shared identity or AKV role grant is created or deleted.
+The service connection must already have the required AKV data-plane access and
+network path. The Go proof removes its namespaces with UID preconditions;
+always-run pipeline cleanup retains the existing shared-RG ownership checks.
+The run's
+exact HTTPS namespace is included in profile cleanup, with the original hub-UID,
+Gateway-UID/name, controller and resource-scope ownership checks still required.
+Obtain approval for the test subscription, shared resource group and
+setup/certificate-download/member-Secret/test/log/cleanup scope before queueing.
+The customer AKV CSI example remains an independent application-delivery option,
+not a prerequisite for this E2E fixture. Offline checks or a
+pipeline preview are not a successful live TLS run.
+
 ### Shared resource group
 
 Use a pre-created test resource group of your choice. The identity must be able to manage test
@@ -475,6 +553,17 @@ The synthetic controller scenario has no ready private origin, so it does not
 exercise these ARM operations. The separately opted-in private HTTP scenario
 below prepares actual deployment/identity, approval, SDK, traffic and cleanup
 assertions. Its live execution remains deferred.
+
+#### Installed-controller private HTTPS proof (prepared, not live-verified)
+
+HTTPS has a separate `ENABLE_AFD_PRIVATE_HTTPS_PROOF=true` opt-in and
+`afd-private-https-proof` label; ordinary HTTP runs do not select it.
+See the [certificate fixture interface](https-origins-certificates.md#executable-fixture-interface)
+for protected certificate-file inputs, member TLS Secret delivery, required
+candidate images, CRD-first setup and
+explicit live-scope approval. The scenario checks both TLS hops, real probes,
+member-local metadata revocation, provider-verified isolation, no HTTP fallback,
+all-ineligible withdrawal and cleanup. It is compiled offline, not live-verified.
 
 #### Installed-controller private HTTP proof (prepared, not live-verified)
 
