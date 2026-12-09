@@ -31,9 +31,9 @@ reaches member workloads only through Private Link, PLS, and internal load balan
 member origins and AFD Standard are not supported. Zero public exposure refers to member origins,
 not the client-facing edge.
 
-Optional Gateway annotations declare Premium or attach WAF instead of introducing user-facing
-Front Door CRDs. Backend settings are platform-owned, not ServiceImport annotations. The portable
-routing contract remains `GatewayClass`, `Gateway`, `HTTPRoute`, and
+Each Gateway must name its AFD resource group. Optional annotations declare Premium or attach
+WAF instead of introducing user-facing Front Door CRDs. Backend settings are platform-owned,
+not ServiceImport annotations. The portable routing contract remains `GatewayClass`, `Gateway`, `HTTPRoute`, and
 `ServiceImport`. When another Gateway implementation ignores the Azure annotations, the portable
 listener and routing intent remains understandable, although the Fleet-specific `ServiceImport`
 group requires explicit support from that implementation.
@@ -64,8 +64,8 @@ and outside status conflict retries. The standard GatewayClass in-use finalizer
 protects classes with referencing Gateways; normal Gateways still acquire no
 Azure finalizer until the create/update lifecycle is integrated.
 
-A metadata-only preparation helper now persists and reobserves the Gateway
-cleanup finalizer against matching uncached intent. It requires an available
+A preparation helper now binds the Azure scope in Gateway status before it persists and
+reobserves the cleanup finalizer against matching uncached intent. It requires an available
 cleanup provider and trusted hub identity, and checks Gateway UID/generation,
 class acceptance, current routes, namespace policy, same-namespace backends and private
 backends before patching and again before returning ownership. Conflicts retry
@@ -593,7 +593,7 @@ and HTTPRoute resources live only on the hub.
 - Required Azure resource providers, including `Microsoft.Cdn` and `Microsoft.Network`, are
   registered in every subscription used by controller-owned resources or origins.
 - The controller has an approved managed identity and scoped Azure RBAC.
-- The identity can manage AFD resources in the configured resource group.
+- The identity can manage AFD resources in each resource group selected for Gateways.
 - The identity can read externally managed WAF policies that users attach.
 - The member identity used for private-origin discovery can read required load balancer and PLS
   state independently of Traffic Manager enablement.
@@ -608,12 +608,12 @@ Feature enablement is explicit:
 
 1. Install Gateway API CRDs on the hub.
 2. Install the hub Gateway controller with AFD disabled.
-3. Configure identity, subscription, resource group, and Azure cloud.
+3. Configure identity, subscription, and Azure cloud.
 4. Enable the AFD feature.
 5. Verify controller health and readiness.
 6. Verify `GatewayClass/azure-fleet-afd` reports `Accepted=True`.
 7. Verify Fleet ServiceExport/ServiceImport reconciliation is healthy.
-8. Create Gateway and HTTPRoute resources.
+8. Create Gateway and HTTPRoute resources, specifying the AFD resource group on each Gateway.
 
 ## Example configuration
 
@@ -630,7 +630,7 @@ spec:
   controllerName: networking.fleet.azure.com/afd
 ```
 
-Provider-wide configuration such as subscription, resource group, identity, tags, and Azure
+Provider-wide configuration such as subscription, identity, tags, and Azure
 cloud environment are controller deployment configuration. They are not repeated on every
 Gateway. Premium is mandatory and is used when the SKU annotation is omitted.
 
@@ -642,6 +642,8 @@ kind: Gateway
 metadata:
   name: global-ingress
   namespace: store
+  annotations:
+    networking.fleet.azure.com/afd-resource-group: store-afd-rg
 spec:
   gatewayClassName: azure-fleet-afd
   listeners:
@@ -723,17 +725,17 @@ family. Other Fleet annotations remain unaffected.
 | Annotation | Values | Default | Purpose |
 |---|---|---|---|
 | `networking.fleet.azure.com/afd-sku` | `Premium_AzureFrontDoor` only | `Premium_AzureFrontDoor` | Optionally declares the mandatory Premium SKU; Standard is rejected. |
-| `networking.fleet.azure.com/afd-resource-group` | Reserved | None | Rejected until a separate per-Gateway ownership design is approved. |
+| `networking.fleet.azure.com/afd-resource-group` | Azure resource group name | None; required | Selects the group in the controller's subscription for this Gateway's AFD profile and children. |
 | `networking.fleet.azure.com/afd-waf-policy-id` | Full Azure resource ID | None | Attaches an existing AFD WAF policy. |
 
 The controller generates stable Azure resource names from the Gateway UID. User-selected Azure
 profile names are not part of the initial annotation contract because they complicate ownership,
 adoption, collision handling, and deletion.
 
-The initial implementation does not allow a per-Gateway resource-group override. The resource
-group is controller-wide configuration so that Azure RBAC, ownership, quota accounting, and
-deletion remain bounded. The `afd-resource-group` annotation is reserved but rejected until a
-separate ownership design enables it.
+The controller records the selected scope in Gateway status before acquiring its cleanup
+finalizer or writing to Azure. Editing or removing the annotation does not retarget owned
+resources. Cleanup uses the recorded scope and verifies the profile identity and ownership
+tags. To select a different group, delete the Gateway, wait for cleanup, then create a new one.
 
 Annotation keys and values are an implementation API. Existing meanings and defaults cannot change
 in place. A replacement must use a new annotation key, support a documented overlap period, and
@@ -787,6 +789,7 @@ values may be accepted by the Kubernetes API server. The implementation compensa
 Examples:
 
 - An unknown SKU sets the Gateway `Accepted` condition to `False`.
+- A missing or malformed AFD resource group sets `Accepted=False`; there is no default.
 - A malformed WAF policy ID sets `Accepted=False`.
 - Standard or another non-Premium SKU sets `Accepted=False`.
 - A retired AFD annotation on ServiceImport produces an explicit backend validation error.
@@ -994,6 +997,7 @@ WAF is enabled by adding a full Azure resource ID to the Gateway:
 ```yaml
 metadata:
   annotations:
+    networking.fleet.azure.com/afd-resource-group: store-afd-rg
     networking.fleet.azure.com/afd-waf-policy-id: >-
       /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security-rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/store-waf
 ```
@@ -1205,7 +1209,7 @@ Kubernetes API, controller, or Azure management plane is unavailable. During the
 ## Security and authorization
 
 - The controller uses workload identity or another supported managed identity mechanism.
-- Azure permissions are scoped to the configured AFD resource group where practical.
+- Azure permissions are scoped to the intended Gateway resource groups where practical.
 - WAF policy access is read plus association; WAF policy mutation is not required.
 - Member networking requires read access to load balancer and PLS state needed for discovery.
 - Full Azure resource IDs are identifiers, not credentials.

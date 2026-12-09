@@ -21,6 +21,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -36,6 +37,7 @@ import (
 
 // Reconciler maintains the supported private HTTP Gateway graph and observed status.
 type Reconciler struct {
+	SubscriptionID  string
 	Client          client.Client
 	APIReader       client.Reader
 	ProfileCleanup  ProfileCleaner
@@ -188,14 +190,23 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), "Infrastructure and backend TLS settings are unsupported"
 	}
 	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
-	if configErr != nil {
-		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), configErr.Error()
-	}
 	model := gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
 	if configErr == nil {
+		model.ResourceGroup = config.ResourceGroup
 		model.WAFPolicyID = config.WAFPolicyID
 	}
 	resolveListeners(gateway, &model, &accepted)
+	if meta.FindStatusCondition(gateway.Status.Conditions, scopeCondition) != nil || controllerutil.ContainsFinalizer(gateway, objectmeta.GatewayAFDCleanupFinalizer) {
+		group, err := boundDesiredGroup(gateway)
+		if err != nil {
+			configErr = err
+		} else {
+			model.ResourceGroup = group
+		}
+	}
+	if configErr != nil {
+		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), configErr.Error()
+	}
 	pending := "Awaiting observed AFD private HTTP graph convergence"
 	if accepted.Status == metav1.ConditionTrue {
 		var routes gatewayv1.HTTPRouteList

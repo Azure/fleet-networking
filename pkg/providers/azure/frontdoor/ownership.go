@@ -16,7 +16,7 @@ import (
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
-// ResourceScope is the platform-configured ARM scope for owned AFD profiles.
+// ResourceScope is the ARM scope for one Gateway's AFD profile.
 type ResourceScope struct {
 	SubscriptionID string
 	ResourceGroup  string
@@ -29,6 +29,8 @@ type GatewayOwner struct {
 	Namespace string
 	Name      string
 	UID       string
+	// ResourceGroup selects the ARM scope; it is not an ownership tag.
+	ResourceGroup string
 }
 
 // RootRequests contains Premium profile and initially disabled endpoint bodies.

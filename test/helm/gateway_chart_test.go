@@ -36,7 +36,7 @@ const (
 	chartNamespace       = "fleet-system"
 	chartRepository      = "fleet-networking/hub-gateway-controller-manager"
 	chartImage           = chartRepository + ":dev"
-	enabledConfiguration = "afd.enabled=true,afd.resourceGroup=afd-rg,afd.cloudConfigSecret.name=platform-azure"
+	enabledConfiguration = "afd.enabled=true,afd.cloudConfigSecret.name=platform-azure"
 	helmSetFlag          = "--set"
 	helmSetStringFlag    = "--set-string"
 	cloudConfigKey       = "azure.json"
@@ -140,10 +140,13 @@ func TestGatewayChartEnabled(t *testing.T) {
 			}
 			pod := got.deployment.Spec.Template.Spec
 			container := pod.Containers[0]
-			for _, arg := range []string{"--enable-afd=true", "--afd-resource-group=afd-rg", "--cloud-config=/etc/kubernetes/provider/azure.json"} {
+			for _, arg := range []string{"--enable-afd=true", "--cloud-config=/etc/kubernetes/provider/azure.json"} {
 				if !slices.Contains(container.Args, arg) {
 					t.Errorf("missing enabled argument %q", arg)
 				}
+			}
+			if slices.ContainsFunc(container.Args, func(arg string) bool { return strings.HasPrefix(arg, "--afd-resource-group") }) {
+				t.Fatal("enabled chart must not select a controller-wide AFD resource group")
 			}
 			if len(pod.Volumes) != 1 || pod.Volumes[0].Secret == nil || pod.Volumes[0].Secret.SecretName != "platform-azure" ||
 				len(pod.Volumes[0].Secret.Items) != 1 || pod.Volumes[0].Secret.Items[0].Key != cloudConfigKey ||
@@ -188,7 +191,7 @@ func TestGatewayChartRejectsInvalidConfiguration(t *testing.T) {
 		{"invalid leader namespace", false, []string{helmSetStringFlag, "leaderElectionNamespace=Invalid_Name"}, "leaderElectionNamespace"},
 		{"missing repository", false, []string{helmSetStringFlag, "image.repository="}, "image.repository"},
 		{"missing tag", false, []string{helmSetStringFlag, "image.tag="}, "image.tag"},
-		{"missing group", true, []string{helmSetStringFlag, "afd.resourceGroup="}, "afd.resourceGroup"},
+		{"controller-wide group", true, []string{helmSetStringFlag, "afd.resourceGroup=unused"}, "resourceGroup"},
 		{"missing Secret", true, []string{helmSetStringFlag, "afd.cloudConfigSecret.name="}, "afd.cloudConfigSecret.name"},
 		{"missing key", true, []string{helmSetStringFlag, "afd.cloudConfigSecret.key="}, "afd.cloudConfigSecret.key"},
 		{"missing class name", true, []string{helmSetStringFlag, "gatewayClass.name="}, "gatewayClass.name"},
@@ -213,7 +216,7 @@ func TestGatewayChartRejectsInvalidConfiguration(t *testing.T) {
 }
 
 func TestGatewayChartDisabledWithAzureConfiguration(t *testing.T) {
-	got := renderChart(t, helmSetFlag, "afd.resourceGroup=unused,afd.cloudConfigSecret.name=unused")
+	got := renderChart(t, helmSetFlag, "afd.cloudConfigSecret.name=unused")
 	pod := got.deployment.Spec.Template.Spec
 	if got.clusterRole != nil || got.clusterBinding != nil || got.class != nil ||
 		len(pod.Volumes) != 0 || len(pod.Containers[0].VolumeMounts) != 0 {

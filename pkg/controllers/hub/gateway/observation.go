@@ -34,7 +34,7 @@ type gatewayObservation struct {
 }
 
 func (r *Reconciler) observeOrigins(ctx context.Context, gateway *gatewayv1.Gateway) (*gatewayObservation, error) {
-	if r.OriginObserver == nil {
+	if r.OriginObserver == nil || meta.FindStatusCondition(gateway.Status.Conditions, scopeCondition) == nil {
 		return nil, nil
 	}
 	var class gatewayv1.GatewayClass
@@ -68,10 +68,12 @@ func (r *Reconciler) readOrigins(ctx context.Context, gateway *gatewayv1.Gateway
 	if hub.UID == "" {
 		return frontdoor.PrivateOriginsObservation{}, fmt.Errorf("hub kube-system Namespace UID is required for AFD observation")
 	}
+	owner, err := r.lockedOwner(gateway, string(hub.UID))
+	if err != nil {
+		return frontdoor.PrivateOriginsObservation{}, err
+	}
 	start := time.Now()
-	result, err := r.OriginObserver.Observe(ctx, frontdoor.GatewayOwner{
-		HubUID: string(hub.UID), Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
-	}, model)
+	result, err := r.OriginObserver.Observe(ctx, owner, model)
 	recordOriginObservation(time.Since(start), err)
 	return result, err
 }

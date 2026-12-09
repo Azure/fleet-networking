@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,9 +224,9 @@ func privateHTTPProbeEvidence(logs, proofID string) (string, error) {
 	return "", fmt.Errorf("no HTTP GET / AFD probe with an observed Host for this proof workload")
 }
 
-func privateHTTPControllerEvidence(deployment *appsv1.Deployment, pods []corev1.Pod, image, resourceGroup string) ([]string, error) {
+func privateHTTPControllerEvidence(deployment *appsv1.Deployment, pods []corev1.Pod, image string) ([]string, error) {
 	replicas := ptr.Deref(deployment.Spec.Replicas, 1)
-	if image == "" || resourceGroup == "" || deployment.UID == "" || replicas < 1 ||
+	if image == "" || deployment.UID == "" || replicas < 1 ||
 		deployment.Status.ObservedGeneration != deployment.Generation || deployment.Status.UpdatedReplicas != replicas ||
 		deployment.Status.ReadyReplicas != replicas || deployment.Status.AvailableReplicas != replicas ||
 		deployment.Spec.Template.Spec.ServiceAccountName == "" {
@@ -236,15 +237,10 @@ func privateHTTPControllerEvidence(deployment *appsv1.Deployment, pods []corev1.
 		if container.Name != privateHTTPManager || container.Image != image {
 			continue
 		}
-		enabled, scoped := false, false
-		for _, arg := range container.Args {
-			enabled = enabled || arg == "--enable-afd=true"
-			scoped = scoped || arg == "--afd-resource-group="+resourceGroup
-		}
-		configured = enabled && scoped
+		configured = slices.Contains(container.Args, "--enable-afd=true")
 	}
 	if !configured {
-		return nil, fmt.Errorf("installed controller image/enablement/resource group differs from the proof scope")
+		return nil, fmt.Errorf("installed controller does not run the expected image with AFD enabled")
 	}
 	var images []string
 	for _, pod := range pods {

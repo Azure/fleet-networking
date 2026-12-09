@@ -289,7 +289,7 @@ Setup installs the Gateway API CRDs in the hub. The baseline entry in
 - `GatewayClass`, `Gateway`, and `HTTPRoute`
 - Same-namespace Fleet `ServiceImport` backends
 - Cross-namespace Fleet `ServiceImport` references and their `ReferenceGrant` objects
-- The Premium Gateway annotation and exact backend group, kind, port, and weight,
+- The Gateway's Premium SKU and required AFD resource-group annotations and exact backend group, kind, port, and weight,
   without customer annotations on generated ServiceImports
 
 Use the baseline environment:
@@ -315,7 +315,6 @@ kubectl config use-context "${HUB_CLUSTER:-hub}-admin"
 go run ./cmd/hub-gateway-controller-manager \
   --enable-afd \
   --cloud-config="${AFD_CLOUD_CONFIG}" \
-  --afd-resource-group="${AZURE_RESOURCE_GROUP}" \
   --metrics-bind-address=0 \
   --health-probe-bind-address=0
 ```
@@ -458,7 +457,7 @@ retaining Disabled roots for re-export; ambiguous reads authorize no mutation.
 Private Link approval, propagation and health remain independently verified;
 approval automation with the AFD/PLS teams remains an action item.
 For a deleting Gateway already bearing `networking.fleet.azure.com/afd-cleanup`, it can
-read and delete the owned AFD profile in the configured subscription/resource group.
+read and delete the owned AFD profile in the Gateway's bound resource group.
 This requires Azure profile read/delete permissions and Kubernetes access to read the
 `kube-system` Namespace UID and patch Gateway metadata. Cleanup verifies the full profile
 ARM ID and hub/Gateway ownership tags and retains the finalizer until absence is observed.
@@ -595,8 +594,9 @@ Image publication, environment setup and controller installation are separate
 authorized operations, not performed by the proof.
 
 The selected hub Gateway chart Deployment must run the candidate controller image,
-an explicit service account, `--enable-afd=true` and
-`--afd-resource-group=<AZURE_RESOURCE_GROUP>`. Its Azure identity must have the
+an explicit service account, and `--enable-afd=true`. The test sets
+`networking.fleet.azure.com/afd-resource-group` on the Gateway to the authorized
+`AZURE_RESOURCE_GROUP`. The controller's Azure identity must have the
 documented AFD lifecycle permissions; the test runner needs read access to AFD
 and member PLS/load-balancer frontend resources, Kubernetes namespace/workload/
 Gateway write access, and controller-object/pod-log read access.

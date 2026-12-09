@@ -21,7 +21,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
-	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
 func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (ctrl.Result, error) {
@@ -35,10 +34,12 @@ func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (
 	if hub.UID == "" {
 		return ctrl.Result{}, fmt.Errorf("hub kube-system Namespace UID is required for AFD cleanup")
 	}
+	owner, err := r.lockedOwner(gateway, string(hub.UID))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	start := time.Now()
-	deleted, err := r.ProfileCleanup.DeleteProfile(ctx, frontdoor.GatewayOwner{
-		HubUID: string(hub.UID), Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
-	})
+	deleted, err := r.ProfileCleanup.DeleteProfile(ctx, owner)
 	duration := time.Since(start)
 	recordProfileCleanup(duration, deleted, err)
 	if err != nil {
@@ -62,6 +63,13 @@ func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (
 		if current.UID != gateway.UID || current.DeletionTimestamp == nil ||
 			!controllerutil.ContainsFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer) {
 			return nil
+		}
+		currentOwner, err := r.lockedOwner(&current, string(hub.UID))
+		if err != nil {
+			return err
+		}
+		if currentOwner != owner {
+			return fmt.Errorf("Gateway scope binding changed during cleanup")
 		}
 		before := current.DeepCopy()
 		controllerutil.RemoveFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer)

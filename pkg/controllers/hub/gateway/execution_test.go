@@ -43,6 +43,8 @@ func TestGatewayReportsExecutionSubsetWithoutChangingAcceptance(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, route, _ := gatewayFixture(t, 1)
+			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			tt.change(gateway, route)
 			ctx := context.Background()
 			if err := c.Update(ctx, gateway); err != nil {
@@ -52,7 +54,7 @@ func TestGatewayReportsExecutionSubsetWithoutChangingAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			observer := &fakeOriginObserver{}
-			r := &Reconciler{Client: c, OriginObserver: observer}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer}
 			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if err != nil {
 				t.Fatal(err)

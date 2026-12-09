@@ -97,8 +97,7 @@ func TestCurrentOptions_UsesCommandLineConfiguration(t *testing.T) {
 		got.leaderElection != *enableLeaderElection ||
 		got.leaderElectionNamespace != *leaderElectionNamespace ||
 		got.enableAFD != *enableAFD ||
-		got.cloudConfigFile != *cloudConfigFile ||
-		got.afdResourceGroup != *afdResourceGroup {
+		got.cloudConfigFile != *cloudConfigFile {
 		t.Errorf("currentOptions() = %#v, want values from command-line flags", got)
 	}
 }
@@ -183,9 +182,8 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 		{
 			name: "enabled AFD validates configuration and starts manager",
 			options: managerOptions{
-				enableAFD:        true,
-				cloudConfigFile:  "provider.json",
-				afdResourceGroup: "afd-rg",
+				enableAFD:       true,
+				cloudConfigFile: "provider.json",
 			},
 			wantConfigLoads:     1,
 			wantManagerStarts:   1,
@@ -297,17 +295,20 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 				signalHandler: func() context.Context {
 					return context.Background()
 				},
-				loadAFDConfig: func(_, _ string) (*azure.CloudConfig, error) {
+				loadAFDConfig: func(path string) (*azure.CloudConfig, error) {
 					configLoads++
+					if path != tt.options.cloudConfigFile {
+						t.Errorf("loaded cloud configuration %q, want %q", path, tt.options.cloudConfigFile)
+					}
 					if tt.loadConfigError != nil {
 						return nil, tt.loadConfigError
 					}
 					return loadedConfig, nil
 				},
-				newAFDProviders: func(config *azure.CloudConfig, group string) (afdProviders, error) {
+				newAFDProviders: func(config *azure.CloudConfig) (afdProviders, error) {
 					initializations++
-					if config != loadedConfig || group != tt.options.afdResourceGroup {
-						t.Error("provider did not receive the loaded configuration and configured scope")
+					if config != loadedConfig {
+						t.Error("provider did not receive the loaded configuration")
 					}
 					if tt.cleanupInitError != nil {
 						return afdProviders{}, tt.cleanupInitError
@@ -379,36 +380,10 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 	}
 }
 
-func TestLoadAFDConfiguration_RejectsInvalidInput(t *testing.T) {
-	tests := []struct {
-		name          string
-		cloudConfig   string
-		resourceGroup string
-		wantError     string
-	}{
-		{
-			name:        "missing resource group",
-			cloudConfig: "provider.json",
-			wantError:   "afd-resource-group",
-		},
-		{
-			name:          "missing cloud config file",
-			cloudConfig:   "does-not-exist.json",
-			resourceGroup: "afd-rg",
-			wantError:     "does-not-exist.json",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadAFDConfiguration(tt.cloudConfig, tt.resourceGroup)
-			if err == nil {
-				t.Fatalf("loadAFDConfiguration() error = nil, want containing %q", tt.wantError)
-			}
-			if !strings.Contains(err.Error(), tt.wantError) {
-				t.Errorf("loadAFDConfiguration() error = %q, want containing %q", err, tt.wantError)
-			}
-		})
+func TestLoadAFDConfiguration_RejectsMissingFile(t *testing.T) {
+	const path = "does-not-exist.json"
+	if _, err := loadAFDConfiguration(path); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("loadAFDConfiguration() error = %v, want missing %q", err, path)
 	}
 }
 
@@ -426,7 +401,7 @@ func TestLoadAFDConfiguration_LoadsValidConfiguration(t *testing.T) {
 		t.Fatalf("os.WriteFile() error = %v", err)
 	}
 
-	got, err := loadAFDConfiguration(path, "afd-rg")
+	got, err := loadAFDConfiguration(path)
 	if err != nil {
 		t.Fatalf("loadAFDConfiguration() error = %v", err)
 	}
@@ -434,8 +409,8 @@ func TestLoadAFDConfiguration_LoadsValidConfiguration(t *testing.T) {
 		t.Errorf("SubscriptionID = %q, want %q", got.SubscriptionID, subscriptionID)
 	}
 	// Managed-identity and SDK constructors are lazy; initialization must not request a token or call ARM.
-	providers, err := initAzureProviders(got, "afd-rg")
-	if err != nil || providers.cleanup == nil || providers.observer == nil || providers.provisioner == nil {
+	providers, err := initAzureProviders(got)
+	if err != nil || providers.subscriptionID != subscriptionID || providers.cleanup == nil || providers.observer == nil || providers.provisioner == nil {
 		t.Fatalf("initialize providers from the loaded cloud configuration: %v", err)
 	}
 }
@@ -452,7 +427,7 @@ func TestLoadAFDConfiguration_RejectsMissingSubscription(t *testing.T) {
 		t.Fatalf("os.WriteFile() error = %v", err)
 	}
 
-	_, err := loadAFDConfiguration(path, "afd-rg")
+	_, err := loadAFDConfiguration(path)
 	if err == nil {
 		t.Fatal("loadAFDConfiguration() error = nil, want missing subscription error")
 	}
@@ -617,7 +592,7 @@ func TestCleanupInitializationRejectsMissingDependencies(t *testing.T) {
 		run  func() error
 	}{
 		{"missing cloud configuration", func() error {
-			_, err := initAzureProviders(nil, "afd-rg")
+			_, err := initAzureProviders(nil)
 			return err
 		}},
 		{"missing cleanup provider", func() error {

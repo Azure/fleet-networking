@@ -81,7 +81,7 @@ func TestGatewayStagesOnlyAfterObservedOwnership(t *testing.T) {
 				}
 			}
 			cleaner := &fakeProfileCleaner{}
-			r := &Reconciler{Client: conflict, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: cleaner, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: conflict, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: cleaner, GraphStager: stager}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			for i := 0; i < 2; i++ {
 				result, err := r.Reconcile(context.Background(), request)
@@ -113,7 +113,7 @@ func TestGatewayStaleOriginCleanupRemainsUnprogrammed(t *testing.T) {
 			Backends: frontdoor.BackendProvisioningResult{State: frontdoor.PrivateBackendsConverged}},
 		StaleOriginsPending: 2,
 	}}
-	r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +130,7 @@ func TestGatewayStaleOriginCleanupRemainsUnprogrammed(t *testing.T) {
 func TestGatewayStagingStatusConflictDoesNotReplayWrites(t *testing.T) {
 	c, gateway, _, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	patches := 0
 	writer := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, cl client.Client, subresource string, object client.Object,
@@ -148,7 +149,7 @@ func TestGatewayStagingStatusConflictDoesNotReplayWrites(t *testing.T) {
 			Backends: frontdoor.BackendProvisioningResult{State: frontdoor.BackendOriginsPending,
 				Origins: frontdoor.PrivateOriginsObservation{PendingApprovals: []frontdoor.PrivateLinkPlan{{}}}}},
 	}}
-	r := &Reconciler{Client: writer, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writer, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestGatewayStagingGuardFailuresAndSkips(t *testing.T) {
 			c, gateway, route, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
 			stager := &fakeGraphStager{}
-			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			switch tt.name {
 			case "nil injection":
 				r.GraphStager, r.APIReader, r.ProfileCleanup = nil, nil, nil
@@ -266,7 +267,7 @@ func TestGatewayStagingFailureAndChangedIntent(t *testing.T) {
 				}
 			}
 		}
-		r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 		if (!changeIntent && !errors.Is(err, failure)) || (changeIntent && err != nil) || stager.calls != 1 {
 			t.Fatalf("staging failure/changed intent mishandled: %v, calls=%d", err, stager.calls)
@@ -331,7 +332,7 @@ func TestGatewayStagingResultRequiresCurrentIntent(t *testing.T) {
 					}
 				}
 			}
-			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 				t.Fatal(err)
 			}
@@ -352,6 +353,7 @@ func TestGatewayStagingDeletionAndCombinedFailures(t *testing.T) {
 		c, gateway, _, _ := gatewayFixture(t, 1)
 		addObservationHub(t, c)
 		stageFailure, observationFailure := errors.New("stage unavailable"), errors.New("observation unavailable")
+		bindTestGateway(t, c, gateway, ownershipHubUID)
 		stager := &fakeGraphStager{err: stageFailure}
 		observer := &fakeOriginObserver{err: observationFailure}
 		cleaner := &fakeProfileCleaner{}
@@ -364,7 +366,7 @@ func TestGatewayStagingDeletionAndCombinedFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: cleaner, OriginObserver: observer, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: cleaner, OriginObserver: observer, GraphStager: stager}
 		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 		if deleting {
 			if err != nil || stager.calls != 0 || observer.calls != 0 || len(cleaner.owners) != 1 {

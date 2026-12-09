@@ -60,6 +60,9 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		// Recheck uncached authorization/source identities after external work and
 		// on every status retry. This is not a transactional Kubernetes/ARM snapshot.
 		current, err := r.currentProvisioningIntent(ctx, gateway, *model, staging.owner.HubUID)
+		if err == nil {
+			_, err = r.lockedOwner(current, staging.owner.HubUID)
+		}
 		if err == nil && !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 			err = fmt.Errorf("Gateway cleanup ownership was lost during HTTP provisioning")
 		}
@@ -161,5 +164,5 @@ func (r *Reconciler) unprogrammableOwner(ctx context.Context, gateway *gatewayv1
 	if err := ctx.Err(); err != nil {
 		return frontdoor.GatewayOwner{}, err
 	}
-	return frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}, nil
+	return r.lockedOwner(current, hubUID)
 }

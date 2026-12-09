@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/azureerrors"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/uniquename"
@@ -78,13 +79,15 @@ var _ = Describe("Gateway private HTTP proof", Serial, Label("afd-private-http-p
 				Expect(client.IgnoreNotFound(hubCluster.Client().Delete(ctx, class))).To(Succeed())
 			}, NodeTimeout(time.Minute))
 		}
-		gateway := framework.Gateway(service.Namespace, "private-http", class.Name, "", nil)
+		gateway := framework.Gateway(service.Namespace, "private-http", class.Name, "", map[string]string{
+			annotations.AFDResourceGroupAnnotation: scope.ResourceGroup,
+		})
 		gateway.Spec.Listeners[0].Hostname = nil
 		Expect(hubCluster.Client().Create(ctx, gateway)).To(Succeed())
 		var hubIdentity corev1.Namespace
 		Expect(hubCluster.Client().Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &hubIdentity)).To(Succeed())
 		owner := frontdoor.GatewayOwner{HubUID: string(hubIdentity.UID), Namespace: gateway.Namespace,
-			Name: gateway.Name, UID: string(gateway.UID)}
+			Name: gateway.Name, UID: string(gateway.UID), ResourceGroup: scope.ResourceGroup}
 		roots, err := frontdoor.BuildRootRequests(scope, owner)
 		Expect(err).NotTo(HaveOccurred())
 		if !retainedAFDSetup {
@@ -451,8 +454,9 @@ func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route
 			}
 		}
 		model = gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
-			Listeners: []gatewaymodel.Listener{{Name: privateHTTPListener, Protocol: "HTTP", Port: 80}},
-			Routes:    []gatewaymodel.Route{resolved}}
+			ResourceGroup: gateway.Annotations[annotations.AFDResourceGroupAnnotation],
+			Listeners:     []gatewaymodel.Listener{{Name: privateHTTPListener, Protocol: "HTTP", Port: 80}},
+			Routes:        []gatewaymodel.Route{resolved}}
 		return nil
 	}, privateHTTPTimeout, privateHTTPPoll).Should(Succeed())
 	return model
@@ -636,7 +640,7 @@ func waitPrivateHTTPController(ctx context.Context) {
 		if err != nil {
 			return err
 		}
-		images, err := privateHTTPControllerEvidence(&deployment, owned, image, atmResourceGroup)
+		images, err := privateHTTPControllerEvidence(&deployment, owned, image)
 		if err != nil {
 			return err
 		}

@@ -45,6 +45,7 @@ func referenceWithdrawalFixture(t *testing.T) (client.Client, *gatewayv1.Gateway
 	ctx := context.Background()
 	c, gateway, route, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	gateway.Finalizers = []string{objectmeta.GatewayAFDCleanupFinalizer}
 	gateway.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{
 		From: ptr.To(gatewayv1.NamespacesFromAll),
@@ -85,7 +86,7 @@ func TestGatewayAllDeniedReferencesSuspendWithoutTargetReads(t *testing.T) {
 		stager := &fakeGraphStager{result: frontdoor.DisabledGraphStagingResult{
 			Roots: frontdoor.RootProvisioningResult{State: frontdoor.ProfileProvisioningPending},
 		}, suspension: frontdoor.EndpointSuspensionResult{State: frontdoor.EndpointSuspended}}
-		r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 		request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 		if scenario == deletingGrantCase {
 			grant.Finalizers = []string{ownershipForeignFinalizer}
@@ -154,7 +155,7 @@ func TestGatewayDeniedReferencesSuspendWithoutPartialGraph(t *testing.T) {
 			t.Fatal(err)
 		}
 		stager := &fakeGraphStager{}
-		r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 		var class gatewayv1.GatewayClass
 		if err := c.Get(context.Background(), client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
 			t.Fatal(err)
@@ -191,7 +192,7 @@ func TestGatewayDenialSurvivesBackendAndStatusFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			gateway.Status.Addresses = []gatewayv1.GatewayStatusAddress{{Value: "previous.azurefd.net"}}
-			gateway.Status.Conditions = []metav1.Condition{{Type: string(gatewayv1.GatewayConditionProgrammed), Status: metav1.ConditionTrue}}
+			meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{Type: string(gatewayv1.GatewayConditionProgrammed), Status: metav1.ConditionTrue})
 			gateway.Status.Listeners = []gatewayv1.ListenerStatus{{Name: gateway.Spec.Listeners[0].Name, AttachedRoutes: 7}}
 			if err := c.Status().Update(context.Background(), gateway); err != nil {
 				t.Fatal(err)
@@ -224,7 +225,7 @@ func TestGatewayDenialSurvivesBackendAndStatusFailures(t *testing.T) {
 			if providerFails {
 				stager.err = providerErr
 			}
-			r := &Reconciler{Client: reader, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: reader, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if !errors.Is(err, readErr) || errors.Is(err, providerErr) != providerFails || errors.Is(err, statusErr) != statusFails ||
 				stager.suspensions != 1 || stager.calls != 0 || patches != 1 {
@@ -263,7 +264,7 @@ func TestGatewayDenialDoesNotReadGrants(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{suspension: frontdoor.EndpointSuspensionResult{State: frontdoor.EndpointSuspended}}
-	r := &Reconciler{Client: reader, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: reader, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 	if err != nil || stager.suspensions != 1 || stager.calls != 0 {
 		t.Fatalf("cross-namespace denial did not suspend: %v, provider=%#v", err, stager)
@@ -333,7 +334,7 @@ func TestGatewayDenialRevalidatesOwnershipAndRoute(t *testing.T) {
 				t.Fatal(err)
 			}
 			stager := &fakeGraphStager{}
-			r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t, afterGet: tt.change},
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t, afterGet: tt.change},
 				ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			before := graphMetricSamples(t, "", "")
 			_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
@@ -377,7 +378,7 @@ func TestGatewayDenialIgnoresIneligibleRoutes(t *testing.T) {
 				}
 			}
 			stager := &fakeGraphStager{}
-			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if stager.suspensions != 0 {
 				t.Fatalf("ineligible route authorized suspension: %#v", stager)
@@ -404,7 +405,7 @@ func TestGatewayDenialStatusConflictDoesNotReplaySuspension(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{suspension: frontdoor.EndpointSuspensionResult{State: frontdoor.EndpointSuspended}}
-	r := &Reconciler{Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +430,7 @@ func TestGatewayCachedGrantCannotPermitCrossNamespaceBackend(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{suspension: frontdoor.EndpointSuspensionResult{State: frontdoor.EndpointSuspended}}
-	r := &Reconciler{Client: cache, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: cache, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +456,7 @@ func TestGatewayGrantRestoredBeforeOperationCannotPermitCrossNamespaceBackend(t 
 			}
 		}
 	}}
-	r := &Reconciler{Client: c, APIReader: reader, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: reader, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 	if err != nil || !restored || stager.suspensions != 1 || stager.calls != 0 {
 		t.Fatalf("restored grant authorized cross-namespace intent: %v, provider=%#v", err, stager)
@@ -504,7 +505,7 @@ func TestGatewayMixedDenialRechecksStatusEvidence(t *testing.T) {
 					}
 				}
 			}}
-			r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: reader, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if errors.Is(err, proofErr) != tt.readFails || (err != nil && !tt.readFails) {
 				t.Fatalf("current evidence failure was lost: %v", err)
@@ -539,7 +540,7 @@ func TestGatewayDenialRequiresCurrentRouteEvidence(t *testing.T) {
 			},
 		})
 		stager := &fakeGraphStager{}
-		r := &Reconciler{Client: cache, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: cache, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 		if lookupFails {
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -569,7 +570,7 @@ func TestGatewayCorrectedBackendInvalidatesSuspensionStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -585,6 +586,10 @@ func TestGatewayCorrectedBackendInvalidatesSuspensionStatus(t *testing.T) {
 
 func TestGatewayAllDeniedReferencesDoNotAcquireOwnership(t *testing.T) {
 	c, gateway, _, grant := referenceWithdrawalFixture(t)
+	meta.RemoveStatusCondition(&gateway.Status.Conditions, scopeCondition)
+	if err := c.Status().Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
 	gateway.Finalizers = nil
 	if err := c.Update(context.Background(), gateway); err != nil {
 		t.Fatal(err)
@@ -593,14 +598,14 @@ func TestGatewayAllDeniedReferencesDoNotAcquireOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: c, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(gateway), gateway); err != nil {
 		t.Fatal(err)
 	}
-	if stager.calls != 0 || stager.suspensions != 0 || len(gateway.Finalizers) != 0 {
+	if stager.calls != 0 || stager.suspensions != 0 || len(gateway.Finalizers) != 0 || meta.FindStatusCondition(gateway.Status.Conditions, scopeCondition) != nil {
 		t.Fatalf("denied empty intent acquired ownership: %#v, provider=%#v", gateway, stager)
 	}
 }
@@ -616,7 +621,7 @@ func TestGatewayGrantLookupFailureCannotBlockNamespaceDenial(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: reader, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: reader, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 	if err != nil || stager.suspensions != 1 || stager.calls != 0 {
 		t.Fatalf("grant lookup failure blocked namespace denial: %v, provider=%#v", err, stager)
