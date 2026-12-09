@@ -39,7 +39,6 @@ spec:
             - --health-probe-bind-address=:8083
             - --v={{ .Values.logVerbosity }}
             {{- if .Values.afd.enabled }}
-            - --afd-resource-group={{ .Values.afd.resourceGroup | trim }}
             - --cloud-config=/etc/kubernetes/provider/azure.json
             {{- end }}
           ports:

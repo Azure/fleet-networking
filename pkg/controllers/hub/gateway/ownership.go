@@ -12,6 +12,7 @@ import (
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,6 +49,20 @@ func (r *Reconciler) prepareProvisioning(ctx context.Context, gateway *gatewayv1
 		if err != nil {
 			return err
 		}
+		if meta.FindStatusCondition(current.Status.Conditions, scopeCondition) == nil {
+			condition, err := makeScopeCondition(current, r.SubscriptionID, hubUID, model.ResourceGroup)
+			if err != nil {
+				return err
+			}
+			before := current.DeepCopy()
+			meta.SetStatusCondition(&current.Status.Conditions, condition)
+			if err := r.Client.Status().Patch(ctx, current, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return err
+			}
+		}
+		if _, err := r.lockedOwner(current, hubUID); err != nil {
+			return err
+		}
 		if controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 			return nil
 		}
@@ -69,9 +84,7 @@ func (r *Reconciler) prepareProvisioning(ctx context.Context, gateway *gatewayv1
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 		return frontdoor.GatewayOwner{}, fmt.Errorf("Gateway cleanup finalizer was not observed after persistence")
 	}
-	return frontdoor.GatewayOwner{
-		HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID),
-	}, nil
+	return r.lockedOwner(current, hubUID)
 }
 
 func (r *Reconciler) provisioningHubUID(ctx context.Context) (string, error) {

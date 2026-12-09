@@ -28,6 +28,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
@@ -309,6 +310,8 @@ var _ = Describe("Current Gateway runtime with a real API server", func() {
 		var before gatewayv1.Gateway
 		Expect(integrationClient.Get(integrationContext, key, &before)).To(Succeed())
 		Expect(controllerutil.ContainsFinalizer(&before, objectmeta.GatewayAFDCleanupFinalizer)).To(BeTrue())
+		// The first reconcile may stage pending origins before observation is authorized.
+		Eventually(integrationProvider.observationCount, 45*time.Second, 100*time.Millisecond).Should(BeNumerically(">", 0))
 
 		By("changing only provider state, without a Kubernetes edit or direct Reconcile call")
 		integrationProvider.setOriginState(frontdoor.PrivateOriginReady)
@@ -325,7 +328,7 @@ var _ = Describe("Current Gateway runtime with a real API server", func() {
 		integrationProvider.mutex.Unlock()
 		Expect(observations).To(BeNumerically(">=", 2))
 		Expect(owner).To(Equal(frontdoor.GatewayOwner{
-			HubUID: string(integrationHub.UID), Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
+			ResourceGroup: testGatewayGroup, HubUID: string(integrationHub.UID), Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
 		}))
 		Expect(model.UID).To(Equal(string(gateway.UID)))
 		Expect(model.Routes).To(HaveLen(1))
@@ -424,7 +427,8 @@ func createIntegrationGateway() integrationGatewayFixture {
 	}
 	Expect(integrationClient.Create(integrationContext, export)).To(Succeed())
 	updateIntegrationExportStatus(export)
-	gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: "private-gateway"},
+	gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: "private-gateway",
+		Annotations: map[string]string{annotations.AFDResourceGroupAnnotation: testGatewayGroup}},
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: gatewayv1.ObjectName(class.Name),
 			Listeners: []gatewayv1.Listener{{Name: "ingress-http", Protocol: gatewayv1.HTTPProtocolType, Port: 80,
 				AllowedRoutes: &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromAll)}}}}}}

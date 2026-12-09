@@ -30,12 +30,13 @@ const ProtocolHTTPS = "HTTPS"
 
 // GlobalGateway is the normalized desired state for one Gateway.
 type GlobalGateway struct {
-	Namespace   string
-	Name        string
-	UID         string
-	Listeners   []Listener
-	Routes      []Route
-	WAFPolicyID string
+	ResourceGroup string
+	Namespace     string
+	Name          string
+	UID           string
+	Listeners     []Listener
+	Routes        []Route
+	WAFPolicyID   string
 }
 
 // Listener is a normalized Gateway listener.

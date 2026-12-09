@@ -21,68 +21,75 @@ func TestParseGatewayConfig(t *testing.T) {
 		wantErr     string
 	}{
 		{
-			name: "defaults to Premium without annotations",
-			want: GatewayConfig{SKU: SKUPremium},
+			name:    "no fallback without annotations",
+			wantErr: AFDResourceGroupAnnotation,
 		},
 		{
-			name:        "defaults to Premium with empty annotations",
+			name:        "no fallback with empty annotations",
 			annotations: map[string]string{},
-			want:        GatewayConfig{SKU: SKUPremium},
+			wantErr:     AFDResourceGroupAnnotation,
 		},
 		{
 			name: "accepts explicit Premium and existing WAF policy",
 			annotations: map[string]string{
-				AFDSKUAnnotation:         string(SKUPremium),
-				AFDWAFPolicyIDAnnotation: validWAFPolicyID,
+				AFDResourceGroupAnnotation: "application-rg",
+				AFDSKUAnnotation:           string(SKUPremium),
+				AFDWAFPolicyIDAnnotation:   validWAFPolicyID,
 			},
-			want: GatewayConfig{SKU: SKUPremium, WAFPolicyID: validWAFPolicyID},
+			want: GatewayConfig{ResourceGroup: "application-rg", SKU: SKUPremium, WAFPolicyID: validWAFPolicyID},
 		},
 		{
 			name: "rejects Standard rather than upgrading silently",
 			annotations: map[string]string{
-				AFDSKUAnnotation: "Standard_AzureFrontDoor",
+				AFDSKUAnnotation:           "Standard_AzureFrontDoor",
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDSKUAnnotation,
 		},
 		{
 			name: "rejects empty explicit SKU",
 			annotations: map[string]string{
-				AFDSKUAnnotation: "",
+				AFDSKUAnnotation:           "",
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDSKUAnnotation,
 		},
 		{
 			name: "rejects misspelled explicit SKU",
 			annotations: map[string]string{
-				AFDSKUAnnotation: "premium",
+				AFDSKUAnnotation:           "premium",
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDSKUAnnotation,
 		},
 		{
 			name: "rejects malformed WAF resource ID",
 			annotations: map[string]string{
-				AFDWAFPolicyIDAnnotation: "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/notWaf/name",
+				AFDWAFPolicyIDAnnotation:   "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/notWaf/name",
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDWAFPolicyIDAnnotation,
 		},
 		{
 			name: "rejects invalid WAF subscription GUID",
 			annotations: map[string]string{
-				AFDWAFPolicyIDAnnotation: strings.Replace(validWAFPolicyID, "00000000-0000-0000-0000-000000000000", "invalid", 1),
+				AFDWAFPolicyIDAnnotation:   strings.Replace(validWAFPolicyID, "00000000-0000-0000-0000-000000000000", "invalid", 1),
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDWAFPolicyIDAnnotation,
 		},
 		{
 			name: "rejects missing WAF policy name",
 			annotations: map[string]string{
-				AFDWAFPolicyIDAnnotation: strings.TrimSuffix(validWAFPolicyID, "store-waf"),
+				AFDWAFPolicyIDAnnotation:   strings.TrimSuffix(validWAFPolicyID, "store-waf"),
+				AFDResourceGroupAnnotation: "application-rg",
 			},
 			wantErr: AFDWAFPolicyIDAnnotation,
 		},
 		{
-			name: "rejects reserved resource group override",
+			name: "rejects ARM paths instead of a group name",
 			annotations: map[string]string{
-				AFDResourceGroupAnnotation: "application-rg",
+				AFDResourceGroupAnnotation: "resourceGroups/application-rg",
 			},
 			wantErr: AFDResourceGroupAnnotation,
 		},
@@ -104,11 +111,26 @@ func TestParseGatewayConfig(t *testing.T) {
 			name: "preserves unrelated Fleet and third-party annotations",
 			annotations: map[string]string{
 				annotationPrefix + "weight": "100",
+				AFDResourceGroupAnnotation:  "application-rg",
 				"example.com/owner":         "team-a",
 			},
-			want: GatewayConfig{SKU: SKUPremium},
+			want: GatewayConfig{ResourceGroup: "application-rg", SKU: SKUPremium},
 		},
 	}
+
+	t.Run("resource-group name boundaries", func(t *testing.T) {
+		for _, invalid := range []string{"", " ", " rg", "rg.", "rg%2fother", "rg\n", strings.Repeat("x", 91)} {
+			if _, err := ParseGatewayConfig(map[string]string{AFDResourceGroupAnnotation: invalid}); err == nil {
+				t.Errorf("accepted invalid resource group %q", invalid)
+			}
+		}
+		for _, valid := range []string{"x", strings.Repeat("x", 90), "tést_(a).1-b"} {
+			config, err := ParseGatewayConfig(map[string]string{AFDResourceGroupAnnotation: valid})
+			if err != nil || config.ResourceGroup != valid {
+				t.Errorf("group %q: config=%v err=%v", valid, config, err)
+			}
+		}
+	})
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

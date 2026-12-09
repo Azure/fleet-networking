@@ -171,7 +171,7 @@ func TestPrivateHTTPDiagnosticCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	scope := frontdoor.ResourceScope{SubscriptionID: "test-subscription", ResourceGroup: "test-rg"}
-	owner := frontdoor.GatewayOwner{HubUID: "hub-uid", Namespace: "proof", Name: "gateway", UID: "gateway-uid"}
+	owner := frontdoor.GatewayOwner{HubUID: "hub-uid", Namespace: "proof", Name: "gateway", UID: "gateway-uid", ResourceGroup: scope.ResourceGroup}
 	roots, err := frontdoor.BuildRootRequests(scope, owner)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestPrivateHTTPDiagnosticAllMembers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			scope := frontdoor.ResourceScope{SubscriptionID: "test-subscription", ResourceGroup: "test-rg"}
-			owner := frontdoor.GatewayOwner{HubUID: "hub-uid", Namespace: "proof", Name: "gateway", UID: "gateway-uid"}
+			owner := frontdoor.GatewayOwner{HubUID: "hub-uid", Namespace: "proof", Name: "gateway", UID: "gateway-uid", ResourceGroup: scope.ResourceGroup}
 			roots, err := frontdoor.BuildRootRequests(scope, owner)
 			if err != nil {
 				t.Fatal(err)
