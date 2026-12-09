@@ -232,9 +232,10 @@ func TestOriginObservationTransitionEvents(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			recorder := events.NewFakeRecorder(10)
 			observer := &fakeOriginObserver{result: tt.result, err: tt.err}
-			r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer, Recorder: recorder}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer, Recorder: recorder}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			for poll := 0; poll < 2; poll++ {
 				_, err := r.Reconcile(context.Background(), request)
@@ -277,6 +278,7 @@ func TestOriginObservationTelemetryRetriesAndDiscard(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, route, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			recorder := events.NewFakeRecorder(10)
 			observer := &fakeOriginObserver{result: pendingOriginApproval()}
 			if tt.stale {
@@ -302,7 +304,7 @@ func TestOriginObservationTelemetryRetriesAndDiscard(t *testing.T) {
 				},
 			})
 			before := observationMetricSamples(t, originObservationSuccess)
-			r := &Reconciler{Client: wrapped, APIReader: c, OriginObserver: observer, Recorder: recorder}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: wrapped, APIReader: c, OriginObserver: observer, Recorder: recorder}
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if (err != nil) != tt.patchFail {
 				t.Fatalf("reconcile error = %v, want failure=%v", err, tt.patchFail)
@@ -326,9 +328,10 @@ func TestOriginObservationTelemetryRetriesAndDiscard(t *testing.T) {
 func TestOriginObservationEventSuppressedByStaging(t *testing.T) {
 	c, gateway, _, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	recorder := events.NewFakeRecorder(10)
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t},
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t},
 		OriginObserver: &fakeOriginObserver{result: pendingOriginApproval()},
 		ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager, Recorder: recorder}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
@@ -359,11 +362,12 @@ func TestOriginObservationMetricOutcomes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, 1)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			if !tt.missingHub {
 				addObservationHub(t, c)
 			}
 			observer := &fakeOriginObserver{err: tt.err}
-			r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer}
 			if tt.disabled {
 				r.OriginObserver = nil
 			}

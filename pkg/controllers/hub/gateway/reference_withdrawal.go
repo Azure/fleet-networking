@@ -65,7 +65,11 @@ func (r *Reconciler) suspendDeniedReferences(ctx context.Context, gateway *gatew
 		staging.err = err
 		return staging, errors.Join(scanErr, validationErr, err)
 	}
-	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}
+	owner, err := r.lockedOwner(current, hubUID)
+	if err != nil {
+		staging.err = err
+		return staging, errors.Join(scanErr, validationErr, err)
+	}
 	// Whole-endpoint fail-closed withdrawal intentionally interrupts permitted peers.
 	// Sequential revalidation narrows races; it is not an atomic policy snapshot.
 	start := time.Now()

@@ -122,7 +122,10 @@ jobs:
           docker run --rm --network=none --read-only --cap-drop=ALL \
             --security-opt=no-new-privileges "$image" --help 2>&1 | tee gateway-image-help.txt
           grep -q -- '  -enable-afd$' gateway-image-help.txt
-          grep -q -- '  -afd-resource-group string$' gateway-image-help.txt
+          if grep -Eq '^[[:space:]]+--?afd-resource-group([[:space:]]|$)' gateway-image-help.txt; then
+            echo 'Unexpected removed flag in Gateway manager help: --afd-resource-group' >&2
+            exit 1
+          fi
           grep -q -- 'enabling performs Azure writes' gateway-image-help.txt
 
       - name: Verify default-disabled startup and health probes without a cluster

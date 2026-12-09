@@ -104,7 +104,8 @@ var _ = Describe("Gateway API contract", Ordered, func() {
 		createWithCleanup(gatewayClass)
 
 		gatewayAnnotations := map[string]string{
-			annotations.AFDSKUAnnotation: string(annotations.SKUPremium),
+			annotations.AFDSKUAnnotation:           string(annotations.SKUPremium),
+			annotations.AFDResourceGroupAnnotation: atmResourceGroup,
 		}
 		gateway := framework.Gateway(testNamespace, gatewayName, gatewayClassName, "store.example.com", gatewayAnnotations)
 		createWithCleanup(gateway)
@@ -148,6 +149,7 @@ var _ = Describe("Gateway API contract", Ordered, func() {
 		Expect(hubCluster.Client().Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: gatewayName}, &gotGateway)).To(Succeed())
 		Expect(gotGateway.Spec.GatewayClassName).To(Equal(gatewayv1.ObjectName(gatewayClassName)))
 		Expect(gotGateway.Annotations).To(HaveKeyWithValue(annotations.AFDSKUAnnotation, string(annotations.SKUPremium)))
+		Expect(gotGateway.Annotations).To(HaveKeyWithValue(annotations.AFDResourceGroupAnnotation, atmResourceGroup))
 		Expect(gotGateway.Spec.Listeners).To(HaveLen(1))
 		Expect(gotGateway.Spec.Listeners[0].Protocol).To(Equal(gatewayv1.HTTPProtocolType))
 

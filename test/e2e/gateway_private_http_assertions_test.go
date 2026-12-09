@@ -674,7 +674,7 @@ func TestPrivateHTTPInstalledControllerEvidence(t *testing.T) {
 				Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1), Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{ServiceAccountName: "gateway", Containers: []corev1.Container{{
 						Name: privateHTTPManager, Image: "registry/controller:proof",
-						Args: []string{"--enable-afd=true", "--afd-resource-group=test-rg"},
+						Args: []string{"--enable-afd=true"},
 					}}},
 				}},
 				Status: appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
@@ -699,7 +699,7 @@ func TestPrivateHTTPInstalledControllerEvidence(t *testing.T) {
 			case "no image identity":
 				pod.Status.ContainerStatuses[0].ImageID = ""
 			}
-			images, err := privateHTTPControllerEvidence(&deployment, []corev1.Pod{pod}, "registry/controller:proof", "test-rg")
+			images, err := privateHTTPControllerEvidence(&deployment, []corev1.Pod{pod}, "registry/controller:proof")
 			if (err == nil) != (scenario == "installed") || (err == nil && len(images) != 1) {
 				t.Fatalf("invalid installed-controller evidence: %v, %v", images, err)
 			}

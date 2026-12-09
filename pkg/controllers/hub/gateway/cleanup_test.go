@@ -134,6 +134,8 @@ func TestGatewayFinalizesOwnedProfileWithoutClass(t *testing.T) {
 			}, Spec: gatewayv1.GatewaySpec{GatewayClassName: "class-no-longer-present"}}
 			if tt.withoutOwner {
 				gateway.Finalizers = gateway.Finalizers[1:]
+			} else {
+				gateway.Status.Conditions = []metav1.Condition{testBinding(t, gateway, "hub-uid")}
 			}
 			if tt.notDeleting {
 				gateway.DeletionTimestamp = nil
@@ -151,7 +153,7 @@ func TestGatewayFinalizesOwnedProfileWithoutClass(t *testing.T) {
 			}
 			cleaner := &fakeProfileCleaner{deleted: tt.deleted, err: tt.cleanupError}
 			recorder := events.NewFakeRecorder(10)
-			r := &Reconciler{Client: c, APIReader: cleanupAPIReader{Reader: c, hub: readerBuilder.Build()}, ProfileCleanup: cleaner, Recorder: recorder}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: cleanupAPIReader{Reader: c, hub: readerBuilder.Build()}, ProfileCleanup: cleaner, Recorder: recorder}
 			var conflictClient *cleanupConflictClient
 			if tt.conflict {
 				conflictClient = &cleanupConflictClient{Client: c}
@@ -179,7 +181,7 @@ func TestGatewayFinalizesOwnedProfileWithoutClass(t *testing.T) {
 				t.Fatalf("unexpected cleanup requeue: %#v", result)
 			}
 			if len(cleaner.owners) != 0 {
-				want := frontdoor.GatewayOwner{HubUID: "hub-uid", Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
+				want := frontdoor.GatewayOwner{ResourceGroup: testGatewayGroup, HubUID: "hub-uid", Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
 				if cleaner.owners[0] != want {
 					t.Fatalf("cleanup used stale or incorrect ownership: %#v", cleaner.owners[0])
 				}
@@ -230,6 +232,7 @@ func TestProfileCleanupCompletionRequiresPersistedRemoval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			now := metav1.Now()
 			gateway.DeletionTimestamp = &now
 			gateway.Finalizers = []string{objectmeta.GatewayAFDCleanupFinalizer}
@@ -272,7 +275,7 @@ func TestProfileCleanupCompletionRequiresPersistedRemoval(t *testing.T) {
 				},
 			})
 			cleaner := &fakeProfileCleaner{deleted: true}
-			r := &Reconciler{Client: wrapped, APIReader: wrapped, ProfileCleanup: cleaner, Recorder: recorder}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: wrapped, APIReader: wrapped, ProfileCleanup: cleaner, Recorder: recorder}
 			before := cleanupMetricSamples(t, "absent")
 			if _, err := r.finalize(context.Background(), gateway); (err != nil) != tt.wantError {
 				t.Fatalf("finalization error = %v, want failure=%v", err, tt.wantError)
@@ -289,12 +292,13 @@ func TestProfileCleanupCompletionRequiresPersistedRemoval(t *testing.T) {
 func TestProfileCleanupPendingPolls(t *testing.T) {
 	c, gateway, _, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	now := metav1.Now()
 	gateway.DeletionTimestamp = &now
 	gateway.Finalizers = []string{objectmeta.GatewayAFDCleanupFinalizer}
 	recorder := events.NewFakeRecorder(10)
 	cleaner := &fakeProfileCleaner{}
-	r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: cleaner, Recorder: recorder}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: cleaner, Recorder: recorder}
 	before := cleanupMetricSamples(t, "pending")
 	for i := 0; i < 2; i++ {
 		result, err := r.finalize(context.Background(), gateway)

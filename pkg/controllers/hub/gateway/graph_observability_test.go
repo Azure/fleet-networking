@@ -62,7 +62,7 @@ func TestGraphOperationTelemetryOutcomes(t *testing.T) {
 				provisioner := &fakeHTTPProvisioner{progress: frontdoor.HTTPPreviewProvisioningResult{State: frontdoor.HTTPPreviewPending}}
 				stager := &provisioner.fakeGraphStager
 				stager.err = tt.err
-				r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager, Recorder: recorder}
+				r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager, Recorder: recorder}
 				if operation == testReconcileOperation || operation == testInvalidOperation {
 					r.GraphStager, r.HTTPProvisioner = nil, provisioner
 				}
@@ -144,7 +144,7 @@ func TestGraphOperationTelemetryRetriesAndDiscard(t *testing.T) {
 					},
 				})
 				before := graphMetricSamples(t, "", "")
-				r := &Reconciler{Client: writer, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager, Recorder: recorder}
+				r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writer, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager, Recorder: recorder}
 				_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 				if (err != nil) != tt.patchFail || (tt.providerError && !errors.Is(err, stager.err)) {
 					t.Fatalf("unexpected reconcile error: %v", err)
@@ -168,7 +168,7 @@ func TestGraphOperationTelemetrySkipsMissingStager(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			c, gateway := graphTelemetryFixture(t, operation)
 			recorder := events.NewFakeRecorder(10)
-			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, Recorder: recorder}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, Recorder: recorder}
 			before := graphMetricSamples(t, "", "")
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if err != nil {
@@ -199,6 +199,7 @@ func graphTelemetryFixture(t *testing.T, operation string) (client.Client, *gate
 	case testStageOperation, testReconcileOperation:
 		c, gateway, _, _ := gatewayFixture(t, 1)
 		addObservationHub(t, c)
+		bindTestGateway(t, c, gateway, ownershipHubUID)
 		return c, gateway
 	case testEmptyOperation:
 		c, gateway, _ := ownedEmptyGateway(t)

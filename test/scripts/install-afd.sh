@@ -96,5 +96,4 @@ helm install hub-gateway-controller-manager ./charts/hub-gateway-controller-mana
   --set-string "serviceAccount.name=$AFD_PROOF_CONTROLLER_DEPLOYMENT" \
   --set-string "image.repository=${AFD_PROOF_CONTROLLER_IMAGE%:*}" \
   --set-string "image.tag=${AFD_PROOF_CONTROLLER_IMAGE##*:}" \
-  --set afd.enabled=true --set-string "afd.resourceGroup=$AZURE_RESOURCE_GROUP" \
-  --set afd.cloudConfigSecret.name=afd-cloud-config --wait --timeout 10m
+  --set afd.enabled=true --set afd.cloudConfigSecret.name=afd-cloud-config --wait --timeout 10m

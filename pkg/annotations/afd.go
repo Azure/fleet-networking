@@ -19,13 +19,23 @@ const (
 
 	// AFDSKUAnnotation optionally declares the required Premium SKU for a Gateway.
 	AFDSKUAnnotation = afdAnnotationPrefix + "sku"
-	// AFDResourceGroupAnnotation is reserved for a future ownership model.
+	// AFDResourceGroupAnnotation selects the required resource group for this Gateway.
 	AFDResourceGroupAnnotation = afdAnnotationPrefix + "resource-group"
 	// AFDWAFPolicyIDAnnotation attaches an existing Azure Front Door WAF policy to a Gateway.
 	AFDWAFPolicyIDAnnotation = afdAnnotationPrefix + "waf-policy-id"
 )
 
 var subscriptionIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+var resourceGroupPattern = regexp.MustCompile(`^[\p{L}\p{Nd}_.()-]{1,90}$`)
+
+// ValidateResourceGroup accepts an Azure resource-group name, not an ARM ID.
+func ValidateResourceGroup(group string) error {
+	if !resourceGroupPattern.MatchString(group) || strings.HasSuffix(group, ".") {
+		return fmt.Errorf("annotation %q requires a resource-group name (1-90 letters, digits, underscores, periods, parentheses or hyphens; no trailing period)", AFDResourceGroupAnnotation)
+	}
+	return nil
+}
 
 // SKU is the Azure Front Door SKU used for private origins.
 type SKU string
@@ -37,8 +47,9 @@ const (
 
 // GatewayConfig is the typed Azure configuration derived from Gateway annotations.
 type GatewayConfig struct {
-	SKU         SKU
-	WAFPolicyID string
+	ResourceGroup string
+	SKU           SKU
+	WAFPolicyID   string
 }
 
 // ParseGatewayConfig parses annotations that are valid on a Gateway.
@@ -52,13 +63,12 @@ func ParseGatewayConfig(annotations map[string]string) (GatewayConfig, error) {
 		return GatewayConfig{}, err
 	}
 
-	// Resource-group selection is intentionally controller-wide until resource
-	// adoption, RBAC scoping, and deletion ownership are designed together.
-	if value, found := annotations[AFDResourceGroupAnnotation]; found {
-		return GatewayConfig{}, fmt.Errorf("annotation %q with value %q is reserved and not supported", AFDResourceGroupAnnotation, value)
+	group := annotations[AFDResourceGroupAnnotation]
+	if err := ValidateResourceGroup(group); err != nil {
+		return GatewayConfig{}, err
 	}
 
-	config := GatewayConfig{SKU: SKUPremium}
+	config := GatewayConfig{SKU: SKUPremium, ResourceGroup: group}
 	if value, found := annotations[AFDSKUAnnotation]; found {
 		config.SKU = SKU(value)
 		if config.SKU != SKUPremium {

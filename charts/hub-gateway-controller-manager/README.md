@@ -88,11 +88,11 @@ Before enabling AFD, the platform operator must:
 
 1. Install Gateway API v1.2.1 and the current Fleet networking CRDs on the hub,
    including the updated InternalServiceExport private-origin schema.
-2. Provision the AFD resource group and an identity supported by the existing
-   Azure cloud-config authentication path. Provide its subscription/authentication
-   configuration in an existing Secret in `fleetSystemNamespace`. The chart never
+2. Provision the resource groups that Gateways will use for AFD and an identity
+   supported by the existing Azure cloud-config authentication path. Provide its
+   subscription/authentication configuration in an existing Secret in `fleetSystemNamespace`. The chart never
    generates a Secret or accepts embedded credentials.
-3. Grant appropriate Azure access in the configured scope: profile/endpoint/
+3. Grant appropriate Azure access in each intended resource group: profile/endpoint/
    origin-group/origin/route read and lifecycle writes, scoped stale-origin and
    owned-profile deletion, and list/read access to profile custom-domain/rule-set/
    security-policy/secret collections for unsupported-resource checks. The
@@ -122,7 +122,6 @@ helm upgrade --install hub-gateway ./charts/hub-gateway-controller-manager \
   --set-string image.repository="${GATEWAY_IMAGE_REPOSITORY}" \
   --set-string image.tag="${GATEWAY_IMAGE_TAG}" \
   --set afd.enabled=true \
-  --set-string afd.resourceGroup="${AFD_RESOURCE_GROUP}" \
   --set-string afd.cloudConfigSecret.name=platform-azure
 ```
 
@@ -131,6 +130,12 @@ The selected Secret key is mounted read-only as
 granted. To reuse a platform GatewayClass, set `gatewayClass.create=false`.
 The default created class is `azure-fleet-afd`, controlled by
 `networking.fleet.azure.com/afd`; it is created only when AFD is enabled.
+
+On each Gateway, set `networking.fleet.azure.com/afd-resource-group` to the
+resource group **name** in the configured subscription. There is no default.
+The controller binds the group before creating resources; editing the annotation
+cannot move them. Delete the Gateway, wait for cleanup, then create a new Gateway
+to use another group.
 
 Only one release should manage that shared class/controller identity in a hub.
 The chart does not install CRDs, Gateways, HTTPRoutes, Services or Ingresses.
@@ -154,7 +159,6 @@ custom domains or certificate management.
 |---|---|---|
 | `fleetSystemNamespace` | `fleet-system` | Namespace for controller workloads, identities and configuration Secret |
 | `afd.enabled` | `false` | Explicitly enable Gateway/Fleet controllers and cluster RBAC |
-| `afd.resourceGroup` | Empty | Required when enabled |
 | `afd.cloudConfigSecret.name` | Empty | Existing Secret in `fleetSystemNamespace`; required when enabled |
 | `afd.cloudConfigSecret.key` | `azure.json` | Selected configuration key; required when enabled |
 | `gatewayClass.create` / `gatewayClass.name` | `true` / `azure-fleet-afd` | Enabled-only optional class |

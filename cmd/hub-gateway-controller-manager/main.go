@@ -42,9 +42,8 @@ var (
 	enableLeaderElection    = flag.Bool("leader-elect", true, "Enable leader election for the controller manager.")
 	leaderElectionNamespace = flag.String("leader-election-namespace", "fleet-system", "The namespace used for leader election.")
 
-	enableAFD        = flag.Bool("enable-afd", false, "Enable Gateway API reconciliation and AFD Premium private HTTP provisioning, observation and owned cleanup; enabling performs Azure writes.")
-	cloudConfigFile  = flag.String("cloud-config", "/etc/kubernetes/provider/azure.json", "The Azure cloud configuration file.")
-	afdResourceGroup = flag.String("afd-resource-group", "", "The resource group in which the controller manages Azure Front Door resources.")
+	enableAFD       = flag.Bool("enable-afd", false, "Enable Gateway API reconciliation and AFD Premium private HTTP provisioning, observation and owned cleanup; enabling performs Azure writes.")
+	cloudConfigFile = flag.String("cloud-config", "/etc/kubernetes/provider/azure.json", "The Azure cloud configuration file.")
 )
 
 func init() {
@@ -73,7 +72,6 @@ func currentOptions() managerOptions {
 		leaderElectionNamespace: *leaderElectionNamespace,
 		enableAFD:               *enableAFD,
 		cloudConfigFile:         *cloudConfigFile,
-		afdResourceGroup:        *afdResourceGroup,
 	}
 }
 
@@ -84,16 +82,15 @@ type managerOptions struct {
 	leaderElectionNamespace string
 	enableAFD               bool
 	cloudConfigFile         string
-	afdResourceGroup        string
 }
 
 type dependencies struct {
 	getConfig        func() *rest.Config
 	newManager       func(*rest.Config, ctrl.Options) (ctrl.Manager, error)
 	signalHandler    func() context.Context
-	loadAFDConfig    func(string, string) (*azure.CloudConfig, error)
+	loadAFDConfig    func(string) (*azure.CloudConfig, error)
 	newScheme        func() (*runtime.Scheme, error)
-	newAFDProviders  func(*azure.CloudConfig, string) (afdProviders, error)
+	newAFDProviders  func(*azure.CloudConfig) (afdProviders, error)
 	setupControllers func(context.Context, ctrl.Manager, afdProviders) error
 }
 
@@ -119,11 +116,11 @@ func run(options managerOptions, deps dependencies) error {
 
 	var providers afdProviders
 	if options.enableAFD {
-		cloudConfig, err := deps.loadAFDConfig(options.cloudConfigFile, options.afdResourceGroup)
+		cloudConfig, err := deps.loadAFDConfig(options.cloudConfigFile)
 		if err != nil {
 			return fmt.Errorf("load Azure Front Door configuration: %w", err)
 		}
-		providers, err = deps.newAFDProviders(cloudConfig, options.afdResourceGroup)
+		providers, err = deps.newAFDProviders(cloudConfig)
 		if err != nil {
 			return fmt.Errorf("initialize Azure Front Door providers: %w", err)
 		}
@@ -184,6 +181,7 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, providers afdProvid
 		{"GatewayClass", (&gatewayclass.Reconciler{Client: mgr.GetClient()}).SetupWithManager},
 		{"Gateway", (&gateway.Reconciler{
 			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), ProfileCleanup: providers.cleanup,
+			SubscriptionID:  providers.subscriptionID,
 			OriginObserver:  providers.observer,
 			HTTPProvisioner: providers.provisioner,
 			Recorder:        mgr.GetEventRecorder("gateway"),
@@ -215,10 +213,7 @@ func newScheme() (*runtime.Scheme, error) {
 	return scheme, nil
 }
 
-func loadAFDConfiguration(cloudConfigPath, resourceGroup string) (*azure.CloudConfig, error) {
-	if resourceGroup == "" {
-		return nil, errors.New("afd-resource-group must be configured when Azure Front Door reconciliation is enabled")
-	}
+func loadAFDConfiguration(cloudConfigPath string) (*azure.CloudConfig, error) {
 	cloudConfig, err := azure.NewCloudConfigFromFile(cloudConfigPath)
 	if err != nil {
 		return nil, err

@@ -25,6 +25,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
@@ -40,7 +41,8 @@ func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gatewa
 	class := &gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "afd", Generation: 1},
 		Spec:   gatewayv1.GatewayClassSpec{ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
 		Status: gatewayv1.GatewayClassStatus{Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue, ObservedGeneration: 1}}}}
-	gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "global", UID: "gateway", Generation: 1},
+	gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "global", UID: "gateway", Generation: 1,
+		Annotations: map[string]string{annotations.AFDResourceGroupAnnotation: testGatewayGroup}},
 		Spec: gatewayv1.GatewaySpec{GatewayClassName: "afd", Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}}}}
 	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "api", UID: "route"},
 		Spec: gatewayv1.HTTPRouteSpec{
@@ -256,9 +258,7 @@ func TestGatewayPreflightsSharedPrivateLinkPorts(t *testing.T) {
 func TestGatewayDoesNotIgnoreDeclaredWAFProtection(t *testing.T) {
 	ctx := context.Background()
 	c, gateway, _, _ := gatewayFixture(t, 1)
-	gateway.Annotations = map[string]string{
-		"networking.fleet.azure.com/afd-waf-policy-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf",
-	}
+	gateway.Annotations["networking.fleet.azure.com/afd-waf-policy-id"] = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
 	if err := c.Update(ctx, gateway); err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
@@ -42,7 +43,7 @@ func TestGatewaySetupRequiresDependencies(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().Build()
 			r := Reconciler{
-				Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: &fakeHTTPProvisioner{},
+				Client: c, APIReader: c, SubscriptionID: testSubscriptionID, ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: &fakeHTTPProvisioner{},
 			}
 			tt.remove(&r)
 			// A nil manager verifies dependencies are checked before controller registration.
@@ -57,7 +58,7 @@ func TestGatewaySetupRequiresDependencies(t *testing.T) {
 func TestGatewaySetupRejectsConflictingProviders(t *testing.T) {
 	c := fake.NewClientBuilder().Build()
 	r := Reconciler{
-		Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{},
+		Client: c, APIReader: c, SubscriptionID: testSubscriptionID, ProfileCleanup: &fakeProfileCleaner{},
 		HTTPProvisioner: &fakeHTTPProvisioner{}, GraphStager: &fakeGraphStager{},
 	}
 	err := r.SetupWithManager(nil)
@@ -77,7 +78,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 			c.Spec.ControllerName = "other.example/controller"
 		}, ""},
 		{"Standard rejected", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
-			g.Annotations = map[string]string{"networking.fleet.azure.com/afd-sku": "Standard_AzureFrontDoor"}
+			g.Annotations["networking.fleet.azure.com/afd-sku"] = "Standard_AzureFrontDoor"
 		}, metav1.ConditionFalse},
 		{"HTTPS unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			g.Spec.Listeners[0].Protocol = gatewayv1.HTTPSProtocolType
@@ -107,7 +108,8 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 				Status: gatewayv1.GatewayClassStatus{Conditions: []metav1.Condition{{
 					Type: string(gatewayv1.GatewayClassConditionStatusAccepted), Status: metav1.ConditionTrue, ObservedGeneration: 1,
 				}}}}
-			gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "global", UID: "gateway", Generation: 4},
+			gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "store", Name: "global", UID: "gateway", Generation: 4,
+				Annotations: map[string]string{annotations.AFDResourceGroupAnnotation: testGatewayGroup}},
 				Spec: gatewayv1.GatewaySpec{GatewayClassName: "afd", Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}}}}
 			tt.change(gateway, class)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(gateway, class).WithObjects(gateway, class).

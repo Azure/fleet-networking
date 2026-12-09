@@ -140,9 +140,9 @@ Before configuring the solution:
    it is not an observation-only mode and does not itself prove live delivery.
 6. Configure the controller with:
    - An Azure subscription.
-   - A controller-wide AFD resource group.
    - An approved workload or managed identity.
-   - Permission to manage AFD resources in the configured resource group.
+   - Permission to manage AFD resources in each group that authorized Gateway
+     owners will select in that subscription. Create the groups beforehand.
    - Hub Gateway controller identity permission
      `Microsoft.Network/privateLinkServices/read` on every linked member PLS.
      AFD resource-group access alone (for example, CDN Profile Contributor)
@@ -185,17 +185,17 @@ origin to the multi-cluster service.
 | Install Gateway API CRDs | Fleet platform operator | Fleet hub |
 | Install and configure `hub-gateway-controller-manager` | Fleet platform operator | Fleet hub |
 | Create `GatewayClass/azure-fleet-afd` | Fleet platform operator, normally through the controller Helm chart | Fleet hub; cluster-scoped |
-| Configure controller subscription, AFD resource group, identity, and feature flag | Fleet platform operator | Gateway controller deployment in the Fleet hub |
+| Configure controller subscription, identity, and feature flag | Fleet platform operator | Gateway controller deployment in the Fleet hub |
 | Grant AFD and origin-discovery Azure permissions | Azure subscription or resource-group owner | Azure RBAC |
 | Deploy application workload | Application team or Fleet placement controller | Every selected member cluster |
 | Create the application `Service` and `ServiceExport` | Application team or Fleet placement controller | Every selected member cluster |
 | Create the internal Load Balancer and PLS | AKS cloud provider, in response to the member `Service` annotations | Azure resources associated with each member cluster |
 | Create and aggregate `ServiceImport` | Fleet networking controllers | Fleet hub |
 | Own Private Link-only origin policy and health-probe configuration | Fleet platform operator | Gateway controller configuration; no customer ServiceImport edits |
-| Create `Gateway` and `HTTPRoute` | Fleet platform operator or authorized ingress owner | Fleet hub |
+| Create `Gateway` with its AFD resource group annotation and create `HTTPRoute` | Fleet platform operator or authorized ingress owner | Fleet hub |
 | Create and maintain WAF policy | Security owner | Azure |
 | Add the optional WAF policy annotation to `Gateway` | Fleet platform operator or authorized ingress owner after authorization from the security owner | Fleet hub |
-| Create and reconcile AFD resources | Hub Gateway controller | Azure, in the configured AFD resource group |
+| Create and reconcile AFD resources | Hub Gateway controller | Azure, in the group selected by the Gateway |
 | Approve AFD-to-PLS private endpoint connections | Network or security owner | Azure PLS for each member cluster |
 | Create application DNS records | DNS owner | Authoritative public DNS zone |
 
@@ -341,8 +341,11 @@ origin membership. Retain Disabled roots for re-export and stable hostname. -->
 
 **Target:** Fleet hub
 
-Only AFD Premium is supported. The explicit SKU below records that mandatory
-setting; Standard is not an alternative:
+Replace `store-afd-rg` below with the name of an existing resource group in the
+controller's subscription, not an ARM ID. The annotation is required; the Fleet
+managed resource group is not a default. Once bound, the Gateway cannot switch
+groups. To use another group, delete the Gateway, wait for cleanup, then create
+a new Gateway. Only AFD Premium is supported.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -351,6 +354,7 @@ metadata:
   name: store-private-global
   namespace: store
   annotations:
+    networking.fleet.azure.com/afd-resource-group: store-afd-rg
     networking.fleet.azure.com/afd-sku: Premium_AzureFrontDoor
 spec:
   gatewayClassName: azure-fleet-afd

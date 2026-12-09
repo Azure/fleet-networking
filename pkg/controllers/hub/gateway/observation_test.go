@@ -60,11 +60,12 @@ func addObservationHub(t *testing.T, c client.Client) {
 func TestGatewayObservesAsynchronousApproval(t *testing.T) {
 	c, gateway, _, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	observer := &fakeOriginObserver{result: frontdoor.PrivateOriginsObservation{
 		PendingApprovals: []frontdoor.PrivateLinkPlan{{Target: frontdoor.PrivateLinkTarget{ResourceID: "expected-pls", Location: "eastus"}}},
 	}}
 	recorder := events.NewFakeRecorder(10)
-	r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer, Recorder: recorder}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer, Recorder: recorder}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 	for _, ready := range []bool{false, true} {
 		if ready {
@@ -89,7 +90,7 @@ func TestGatewayObservesAsynchronousApproval(t *testing.T) {
 		}
 		assertObservationEvent(t, recorder, want)
 	}
-	if observer.calls != 2 || observer.owner.HubUID != "trusted-hub" || observer.owner.UID != string(gateway.UID) ||
+	if observer.calls != 2 || observer.owner.HubUID != "trusted-hub" || observer.owner.UID != string(gateway.UID) || observer.owner.ResourceGroup != testGatewayGroup ||
 		len(observer.model.Routes) != 1 {
 		t.Fatalf("incorrect observation identity/intent: %#v", observer)
 	}
@@ -120,7 +121,7 @@ func TestGatewayObservationFailureAndSkips(t *testing.T) {
 			}
 		}},
 		{name: "unsupported intent", change: func(c client.Client, g *gatewayv1.Gateway) {
-			g.Annotations = map[string]string{"networking.fleet.azure.com/afd-sku": "Standard_AzureFrontDoor"}
+			g.Annotations["networking.fleet.azure.com/afd-sku"] = "Standard_AzureFrontDoor"
 			if err := c.Update(context.Background(), g); err != nil {
 				t.Fatal(err)
 			}
@@ -149,6 +150,7 @@ func TestGatewayObservationFailureAndSkips(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, 1)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			if !tt.missingHub {
 				addObservationHub(t, c)
 			}
@@ -159,7 +161,7 @@ func TestGatewayObservationFailureAndSkips(t *testing.T) {
 			if tt.fail {
 				observer.err = errors.New("ARM unavailable")
 			}
-			r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer}
 			if tt.noReader {
 				r.APIReader = nil
 			}
@@ -192,6 +194,7 @@ func TestGatewayObservationRevalidatesIntent(t *testing.T) {
 		t.Run(map[bool]string{false: "route withdrawn during ARM read", true: "status conflict"}[conflict], func(t *testing.T) {
 			c, gateway, route, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			observer := &fakeOriginObserver{result: frontdoor.PrivateOriginsObservation{
 				PendingApprovals: []frontdoor.PrivateLinkPlan{{Target: frontdoor.PrivateLinkTarget{ResourceID: "stale-pls"}}},
 			}}
@@ -213,7 +216,7 @@ func TestGatewayObservationRevalidatesIntent(t *testing.T) {
 					return cl.SubResource(subresource).Patch(ctx, obj, patch, opts...)
 				},
 			})
-			r := &Reconciler{Client: wrapped, APIReader: c, OriginObserver: observer}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: wrapped, APIReader: c, OriginObserver: observer}
 			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 				t.Fatal(err)
 			}
@@ -242,6 +245,7 @@ func TestGatewayObservationDiscardsChangedBackends(t *testing.T) {
 		t.Run(map[bool]string{false: "member configuration changed", true: "member became unavailable"}[unavailable], func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, 1)
 			addObservationHub(t, c)
+			bindTestGateway(t, c, gateway, ownershipHubUID)
 			observer := &fakeOriginObserver{
 				result: frontdoor.PrivateOriginsObservation{OriginsConverged: true},
 				during: func() {
@@ -260,7 +264,7 @@ func TestGatewayObservationDiscardsChangedBackends(t *testing.T) {
 					}
 				},
 			}
-			r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, OriginObserver: observer}
 			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 				t.Fatal(err)
 			}
@@ -279,11 +283,12 @@ func TestGatewayObservationDiscardsChangedBackends(t *testing.T) {
 func TestGatewayObservationUsesUncachedHubIdentity(t *testing.T) {
 	c, gateway, _, _ := gatewayFixture(t, 1)
 	// The cached client deliberately has no kube-system Namespace.
+	bindTestGateway(t, c, gateway, "uncached-hub")
 	hub := fake.NewClientBuilder().WithScheme(c.Scheme()).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceSystem, UID: "uncached-hub"}},
 	).Build()
 	observer := &fakeOriginObserver{result: frontdoor.PrivateOriginsObservation{ProfileMissing: true}}
-	r := &Reconciler{Client: c, APIReader: cleanupAPIReader{Reader: c, hub: hub}, OriginObserver: observer}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: cleanupAPIReader{Reader: c, hub: hub}, OriginObserver: observer}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}

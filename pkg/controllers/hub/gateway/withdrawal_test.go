@@ -31,6 +31,7 @@ func ownedEmptyGateway(t *testing.T) (client.Client, *gatewayv1.Gateway, *gatewa
 	t.Helper()
 	c, gateway, route, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	gateway.Finalizers = []string{objectmeta.GatewayAFDCleanupFinalizer, ownershipForeignFinalizer}
 	if err := c.Update(context.Background(), gateway); err != nil {
 		t.Fatal(err)
@@ -46,7 +47,7 @@ func TestGatewaySuspendsConfirmedEmptyIntent(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			c, gateway, _ := ownedEmptyGateway(t)
 			gateway.Status.Addresses = []gatewayv1.GatewayStatusAddress{{Value: "previous.azurefd.net"}}
-			gateway.Status.Conditions = []metav1.Condition{{Type: "Programmed", Status: metav1.ConditionTrue, ObservedGeneration: gateway.Generation}}
+			meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{Type: "Programmed", Status: metav1.ConditionTrue, ObservedGeneration: gateway.Generation})
 			if err := c.Status().Update(context.Background(), gateway); err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +68,7 @@ func TestGatewaySuspendsConfirmedEmptyIntent(t *testing.T) {
 				},
 			})
 			stager := &fakeGraphStager{suspension: frontdoor.EndpointSuspensionResult{State: state}}
-			r := &Reconciler{Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if err != nil || result.RequeueAfter < 30*time.Second || result.RequeueAfter > 36*time.Second {
 				t.Fatalf("empty withdrawal did not requeue: %#v, %v", result, err)
@@ -104,7 +105,7 @@ func TestGatewaySuspensionRejectsUnconfirmedWithdrawal(t *testing.T) {
 			ctx := context.Background()
 			c, gateway, route := ownedEmptyGateway(t)
 			stager := &fakeGraphStager{}
-			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			switch tt.name {
 			case "fresh API still has a route":
 				route.ResourceVersion = ""
@@ -143,6 +144,10 @@ func TestGatewaySuspensionRejectsUnconfirmedWithdrawal(t *testing.T) {
 					},
 				})
 			case "never owned empty Gateway":
+				meta.RemoveStatusCondition(&gateway.Status.Conditions, scopeCondition)
+				if err := c.Status().Update(ctx, gateway); err != nil {
+					t.Fatal(err)
+				}
 				gateway.Finalizers = []string{ownershipForeignFinalizer}
 				if err := c.Update(ctx, gateway); err != nil {
 					t.Fatal(err)
@@ -175,7 +180,7 @@ func TestGatewaySuspensionFailureAndReattachment(t *testing.T) {
 				}
 			}
 		}
-		r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 		if (!reattach && !errors.Is(err, failure)) || (reattach && err != nil) || stager.suspensions != 1 || stager.calls != 0 {
 			t.Fatalf("suspension error/reattachment mishandled: %v, provider=%#v", err, stager)
@@ -211,7 +216,7 @@ func TestGatewaySuspensionSkipsTransientResolutionFailure(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: reader, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: reader, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 	if !errors.Is(err, failure) || stager.suspensions != 0 || stager.calls != 0 {
 		t.Fatalf("transient lookup failure was treated as withdrawal: %v, provider=%#v", err, stager)
@@ -239,7 +244,7 @@ func TestGatewaySuspensionRejectsChangedGateway(t *testing.T) {
 					current.DeletionTimestamp = &now
 				}
 			}}
-			r := &Reconciler{Client: c, APIReader: reader, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: reader, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if !errors.Is(err, errProvisioningIntentChanged) || stager.suspensions != 0 || stager.calls != 0 {
 				t.Fatalf("changed Gateway was suspended: %v, provider=%#v", err, stager)

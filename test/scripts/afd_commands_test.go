@@ -284,7 +284,7 @@ func TestAFDRenderedInstallation(t *testing.T) {
 			if container.Image != afdRegistry()+"/hub-gateway-controller-manager:candidate" ||
 				deployment.Spec.Template.Spec.ServiceAccountName != "hub-gateway-controller-manager" ||
 				!slices.Contains(container.Args, "--enable-afd=true") ||
-				!slices.Contains(container.Args, "--afd-resource-group=test-rg") {
+				!slices.Contains(container.Args, "--cloud-config=/etc/kubernetes/provider/azure.json") {
 				t.Fatalf("installer rendered the wrong Gateway runtime: %+v", deployment)
 			}
 			foundSecret := false

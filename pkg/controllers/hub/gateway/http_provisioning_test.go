@@ -60,11 +60,12 @@ func httpControllerFixture(t *testing.T) (client.Client, *gatewayv1.Gateway, *ga
 	t.Helper()
 	c, gateway, route, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
+	bindTestGateway(t, c, gateway, ownershipHubUID)
 	provider := &fakeHTTPProvisioner{progress: frontdoor.HTTPPreviewProvisioningResult{
 		State: frontdoor.HTTPPreviewProgrammed, EndpointHostName: httpPreviewHostname,
 	}}
 	provider.suspension.State = frontdoor.EndpointSuspended
-	r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t},
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t},
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}
 	return c, gateway, route, r, provider
 }
@@ -110,7 +111,7 @@ func TestHTTPControllerExportWithdrawal(t *testing.T) {
 		State: frontdoor.HTTPPreviewProgrammed, EndpointHostName: httpPreviewHostname,
 	}}
 	provider.suspension.State = frontdoor.EndpointSuspended
-	r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t},
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t},
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 	for i := 0; i < 2; i++ {
@@ -178,7 +179,7 @@ func TestHTTPControllerLifecycleStates(t *testing.T) {
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, state == frontdoor.HTTPPreviewProgrammed)
 			if provider.calls != 2 || provider.suspensions != 0 || provider.owner.HubUID != ownershipHubUID ||
-				provider.owner.UID != string(gateway.UID) || gateway.ResourceVersion != version {
+				provider.owner.UID != string(gateway.UID) || provider.owner.ResourceGroup != testGatewayGroup || gateway.ResourceVersion != version {
 				t.Fatalf("stable maintenance replayed staging or rewrote status: provider=%#v, gateway=%#v", provider, gateway)
 			}
 		})

@@ -11,7 +11,6 @@ image:
 
 afd:
   enabled: false
-  resourceGroup: ""
   cloudConfigSecret:
     name: ""
     key: azure.json
