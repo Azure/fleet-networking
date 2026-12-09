@@ -90,6 +90,7 @@ func TestResumeBindingAfterFinalizerWriteFailed(t *testing.T) {
 }
 
 func TestCompetingScopeBindings(t *testing.T) {
+	const winningGroup = "winner"
 	ctx := context.Background()
 	c, gw, _, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
@@ -101,12 +102,12 @@ func TestCompetingScopeBindings(t *testing.T) {
 	stale.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			current := gw.DeepCopy()
-			current.Annotations[annotations.AFDResourceGroupAnnotation] = "winner"
+			current.Annotations[annotations.AFDResourceGroupAnnotation] = winningGroup
 			if err := c.Update(ctx, current); err != nil {
 				t.Fatal(err)
 			}
 			owner, err := r.prepareProvisioning(ctx, current, ownershipModel(t, c, current))
-			if err != nil || owner.ResourceGroup != "winner" {
+			if err != nil || owner.ResourceGroup != winningGroup {
 				t.Fatalf("competing reconcile: owner=%v err=%v", owner, err)
 			}
 			return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
@@ -135,7 +136,7 @@ func TestCompetingScopeBindings(t *testing.T) {
 		}
 		model, err := r.resolve(ctx, current, &class)
 		accepted := meta.FindStatusCondition(current.Status.Conditions, string(gatewayv1.GatewayConditionAccepted))
-		if err != nil || model != nil || accepted == nil || accepted.Reason != "InvalidParameters" || !strings.Contains(accepted.Message, "winner") {
+		if err != nil || model != nil || accepted == nil || accepted.Reason != "InvalidParameters" || !strings.Contains(accepted.Message, winningGroup) {
 			t.Fatalf("drift %q: model=%v accepted=%v err=%v", drift, model, accepted, err)
 		}
 	}
@@ -153,7 +154,7 @@ func TestCompetingScopeBindings(t *testing.T) {
 	if _, err := reconfigured.finalize(ctx, current); err == nil || len(cleaner.owners) != 0 {
 		t.Fatalf("subscription change redirected cleanup: owners=%v err=%v", cleaner.owners, err)
 	}
-	if _, err := restarted.finalize(ctx, current); err != nil || len(cleaner.owners) != 1 || cleaner.owners[0].ResourceGroup != "winner" {
+	if _, err := restarted.finalize(ctx, current); err != nil || len(cleaner.owners) != 1 || cleaner.owners[0].ResourceGroup != winningGroup {
 		t.Fatalf("cleanup after restart: owners=%v err=%v", cleaner.owners, err)
 	}
 }
