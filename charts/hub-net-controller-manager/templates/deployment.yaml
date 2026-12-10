@@ -1,3 +1,7 @@
+{{- $installGatewayClasses := eq .Values.crdInstaller.installGatewayClasses true }}
+{{- if and $installGatewayClasses (not (eq .Values.crdInstaller.enabled true)) }}
+{{- fail "crdInstaller.installGatewayClasses requires crdInstaller.enabled=true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,6 +33,9 @@ spec:
             - --mode=hub
             - --v={{ .Values.crdInstaller.logVerbosity }}
             - --e2e-test={{ .Values.crdInstaller.isE2ETest }}
+            {{- if $installGatewayClasses }}
+            - --install-gateway-classes
+            {{- end }}
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
