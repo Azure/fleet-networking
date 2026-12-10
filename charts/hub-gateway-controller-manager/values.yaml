@@ -16,10 +16,6 @@ afd:
     name: ""
     key: azure.json
 
-gatewayClass:
-  create: true
-  name: azure-fleet-afd
-
 serviceAccount:
   create: true
   name: ""
