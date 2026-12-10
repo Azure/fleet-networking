@@ -28,8 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-
-	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
 const (
@@ -123,56 +121,43 @@ func TestGatewayChartSecurityContext(t *testing.T) {
 }
 
 func TestGatewayChartEnabled(t *testing.T) {
-	for _, createClass := range []bool{true, false} {
-		name := "create class"
-		flags := []string{helmSetFlag, enabledConfiguration}
-		if !createClass {
-			name = "reuse class"
-			flags = append(flags, helmSetFlag, "gatewayClass.create=false")
-		}
-		t.Run(name, func(t *testing.T) {
-			got := renderChart(t, flags...)
-			if got.clusterRole == nil || got.clusterBinding == nil || (got.class != nil) != createClass {
-				t.Fatalf("enabled resource inventory = %#v", got)
-			}
-			if createClass && (got.class.Name != "azure-fleet-afd" || got.class.Spec.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)) {
-				t.Fatalf("GatewayClass = %#v", got.class)
-			}
-			pod := got.deployment.Spec.Template.Spec
-			container := pod.Containers[0]
-			for _, arg := range []string{"--enable-afd=true", "--afd-resource-group=afd-rg", "--cloud-config=/etc/kubernetes/provider/azure.json"} {
-				if !slices.Contains(container.Args, arg) {
-					t.Errorf("missing enabled argument %q", arg)
-				}
-			}
-			if len(pod.Volumes) != 1 || pod.Volumes[0].Secret == nil || pod.Volumes[0].Secret.SecretName != "platform-azure" ||
-				len(pod.Volumes[0].Secret.Items) != 1 || pod.Volumes[0].Secret.Items[0].Key != cloudConfigKey ||
-				pod.Volumes[0].Secret.Items[0].Path != cloudConfigKey || len(container.VolumeMounts) != 1 ||
-				!container.VolumeMounts[0].ReadOnly || container.VolumeMounts[0].MountPath != "/etc/kubernetes/provider" {
-				t.Fatal("enabled mode does not mount only the existing platform Secret")
-			}
-			if got.clusterBinding.RoleRef.Name != got.clusterRole.Name || len(got.clusterBinding.Subjects) != 1 ||
-				got.clusterBinding.Subjects[0].Name != got.account.Name || got.clusterBinding.Subjects[0].Namespace != chartNamespace {
-				t.Fatal("cluster binding does not target this release's ServiceAccount")
-			}
-			assertRules(t, got.clusterRole.Rules, map[string][]string{
-				"gateway.networking.k8s.io/gatewayclasses":            {verbGet, verbList, verbPatch, verbWatch},
-				"gateway.networking.k8s.io/gateways":                  {verbGet, verbList, verbPatch, verbWatch},
-				"gateway.networking.k8s.io/httproutes":                {verbGet, verbList, verbWatch},
-				"gateway.networking.k8s.io/referencegrants":           {verbGet, verbList, verbWatch},
-				"gateway.networking.k8s.io/gatewayclasses/status":     {verbGet, verbPatch, verbUpdate},
-				"gateway.networking.k8s.io/gateways/status":           {verbGet, verbPatch, verbUpdate},
-				"gateway.networking.k8s.io/httproutes/status":         {verbGet, verbPatch, verbUpdate},
-				"gateway.networking.k8s.io/gatewayclasses/finalizers": {verbUpdate},
-				"gateway.networking.k8s.io/gateways/finalizers":       {verbUpdate},
-				"networking.fleet.azure.com/serviceimports":           {verbGet, verbList, verbWatch},
-				"networking.fleet.azure.com/internalserviceexports":   {verbGet, verbList, verbWatch},
-				"/namespaces":          {verbGet, verbList, verbWatch},
-				"/events":              {verbCreate, verbPatch},
-				"events.k8s.io/events": {verbCreate, verbPatch},
-			})
-		})
+	got := renderChart(t, helmSetFlag, enabledConfiguration)
+	if got.clusterRole == nil || got.clusterBinding == nil || got.class != nil {
+		t.Fatalf("enabled resource inventory = %#v", got)
 	}
+	pod := got.deployment.Spec.Template.Spec
+	container := pod.Containers[0]
+	for _, arg := range []string{"--enable-afd=true", "--afd-resource-group=afd-rg", "--cloud-config=/etc/kubernetes/provider/azure.json"} {
+		if !slices.Contains(container.Args, arg) {
+			t.Errorf("missing enabled argument %q", arg)
+		}
+	}
+	if len(pod.Volumes) != 1 || pod.Volumes[0].Secret == nil || pod.Volumes[0].Secret.SecretName != "platform-azure" ||
+		len(pod.Volumes[0].Secret.Items) != 1 || pod.Volumes[0].Secret.Items[0].Key != cloudConfigKey ||
+		pod.Volumes[0].Secret.Items[0].Path != cloudConfigKey || len(container.VolumeMounts) != 1 ||
+		!container.VolumeMounts[0].ReadOnly || container.VolumeMounts[0].MountPath != "/etc/kubernetes/provider" {
+		t.Fatal("enabled mode does not mount only the existing platform Secret")
+	}
+	if got.clusterBinding.RoleRef.Name != got.clusterRole.Name || len(got.clusterBinding.Subjects) != 1 ||
+		got.clusterBinding.Subjects[0].Name != got.account.Name || got.clusterBinding.Subjects[0].Namespace != chartNamespace {
+		t.Fatal("cluster binding does not target this release's ServiceAccount")
+	}
+	assertRules(t, got.clusterRole.Rules, map[string][]string{
+		"gateway.networking.k8s.io/gatewayclasses":            {verbGet, verbList, verbPatch, verbWatch},
+		"gateway.networking.k8s.io/gateways":                  {verbGet, verbList, verbPatch, verbWatch},
+		"gateway.networking.k8s.io/httproutes":                {verbGet, verbList, verbWatch},
+		"gateway.networking.k8s.io/referencegrants":           {verbGet, verbList, verbWatch},
+		"gateway.networking.k8s.io/gatewayclasses/status":     {verbGet, verbPatch, verbUpdate},
+		"gateway.networking.k8s.io/gateways/status":           {verbGet, verbPatch, verbUpdate},
+		"gateway.networking.k8s.io/httproutes/status":         {verbGet, verbPatch, verbUpdate},
+		"gateway.networking.k8s.io/gatewayclasses/finalizers": {verbUpdate},
+		"gateway.networking.k8s.io/gateways/finalizers":       {verbUpdate},
+		"networking.fleet.azure.com/serviceimports":           {verbGet, verbList, verbWatch},
+		"networking.fleet.azure.com/internalserviceexports":   {verbGet, verbList, verbWatch},
+		"/namespaces":          {verbGet, verbList, verbWatch},
+		"/events":              {verbCreate, verbPatch},
+		"events.k8s.io/events": {verbCreate, verbPatch},
+	})
 }
 
 func TestGatewayChartRejectsInvalidConfiguration(t *testing.T) {
@@ -191,11 +176,9 @@ func TestGatewayChartRejectsInvalidConfiguration(t *testing.T) {
 		{"missing group", true, []string{helmSetStringFlag, "afd.resourceGroup="}, "afd.resourceGroup"},
 		{"missing Secret", true, []string{helmSetStringFlag, "afd.cloudConfigSecret.name="}, "afd.cloudConfigSecret.name"},
 		{"missing key", true, []string{helmSetStringFlag, "afd.cloudConfigSecret.key="}, "afd.cloudConfigSecret.key"},
-		{"missing class name", true, []string{helmSetStringFlag, "gatewayClass.name="}, "gatewayClass.name"},
 		{"missing existing account", false, []string{helmSetFlag, "serviceAccount.create=false"}, "serviceAccount.name"},
 		{"string feature flag", false, []string{helmSetStringFlag, "afd.enabled=false"}, "afd.enabled"},
 		{"string leader flag", false, []string{helmSetStringFlag, "leaderElection=false"}, "leaderElection"},
-		{"string class flag", false, []string{helmSetStringFlag, "gatewayClass.create=false"}, "gatewayClass.create"},
 		{"string account flag", false, []string{helmSetStringFlag, "serviceAccount.create=false"}, "serviceAccount.create"},
 	}
 	for _, tt := range tests {
