@@ -351,8 +351,8 @@ func TestGatewayChartLint(t *testing.T) {
 
 func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
 	const enableInstaller = "crdInstaller.enabled=true"
-	const installClass = "crdInstaller.installAFDGatewayClass=true"
-	const installArg = "--install-afd-gateway-class"
+	const installClasses = "crdInstaller.installGatewayClasses=true"
+	const installArg = "--install-gateway-classes"
 	for _, tt := range []struct {
 		name     string
 		flags    []string
@@ -362,8 +362,8 @@ func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
 	}{
 		{name: "default"},
 		{name: "Fleet CRDs only", flags: []string{helmSetFlag, enableInstaller}, wantInit: 1},
-		{name: "AFD class opt-in", flags: []string{helmSetFlag, enableInstaller + "," + installClass}, wantInit: 1, wantAFD: true},
-		{name: "invalid opt-in", flags: []string{helmSetFlag, installClass}, wantErr: "requires crdInstaller.enabled=true"},
+		{name: "AFD class opt-in", flags: []string{helmSetFlag, enableInstaller + "," + installClasses}, wantInit: 1, wantAFD: true},
+		{name: "invalid opt-in", flags: []string{helmSetFlag, installClasses}, wantErr: "crdInstaller.installGatewayClasses requires crdInstaller.enabled=true"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			args := []string{"template", "hub-net", filepath.Join("..", "..", "charts", "hub-net-controller-manager")}

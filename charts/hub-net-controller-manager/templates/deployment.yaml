@@ -1,6 +1,6 @@
-{{- $installAFDGatewayClass := eq .Values.crdInstaller.installAFDGatewayClass true }}
-{{- if and $installAFDGatewayClass (not (eq .Values.crdInstaller.enabled true)) }}
-{{- fail "crdInstaller.installAFDGatewayClass requires crdInstaller.enabled=true" }}
+{{- $installGatewayClasses := eq .Values.crdInstaller.installGatewayClasses true }}
+{{- if and $installGatewayClasses (not (eq .Values.crdInstaller.enabled true)) }}
+{{- fail "crdInstaller.installGatewayClasses requires crdInstaller.enabled=true" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -33,8 +33,8 @@ spec:
             - --mode=hub
             - --v={{ .Values.crdInstaller.logVerbosity }}
             - --e2e-test={{ .Values.crdInstaller.isE2ETest }}
-            {{- if $installAFDGatewayClass }}
-            - --install-afd-gateway-class
+            {{- if $installGatewayClasses }}
+            - --install-gateway-classes
             {{- end }}
       {{- end }}
       containers:
