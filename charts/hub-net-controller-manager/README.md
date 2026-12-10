@@ -22,9 +22,10 @@ _See [helm install](https://helm.sh/docs/helm/helm_install/) for command documen
 To create `azure-fleet-afd` independently of the hub gateway release, install
 the [required Gateway API CRDs](../hub-gateway-controller-manager/README.md#enabled-installation-prerequisites)
 on the hub first. Set `crdInstaller.enabled=true` and
-`crdInstaller.installAFDGatewayClass=true` on this chart, with
+`crdInstaller.installGatewayClasses=true` on this chart, with
 `crdInstaller.image.tag` pointing to an installer image that supports
-`--install-afd-gateway-class`.
+`--install-gateway-classes`. The only class currently installed by this option
+is `azure-fleet-afd`.
 
 The init container checks that the GatewayClass CRD exists and serves `v1`,
 and waits up to one minute for it to become established and usable. If the
@@ -54,7 +55,7 @@ helm upgrade hub-net-controller-manager ./charts/hub-net-controller-manager/
 | image.pullPolicy | Image pullPolicy | `IfNotPresent` |
 | image.tag | The image tag to use | `v0.1.0` |
 | crdInstaller.enabled | Run the Fleet networking CRD installer as an init container. | `false` |
-| crdInstaller.installAFDGatewayClass | Also create the default AFD GatewayClass; requires the installer and preinstalled Gateway API CRDs. | `false` |
+| crdInstaller.installGatewayClasses | Also create Fleet GatewayClasses (currently only `azure-fleet-afd`); requires the installer and preinstalled Gateway API CRDs. | `false` |
 | logVerbosity | Log level. Uses V logs (klog) | `2` |
 | leaderElectionNamespace | The namespace in which the leader election resource will be created. | `fleet-system` |
 | fleetSystemNamespace | The namespace that this Helm chart is installed on and reserved by fleet. | `fleet-system` |
