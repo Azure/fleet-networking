@@ -131,6 +131,8 @@ The selected Secret key is mounted read-only as
 granted. To reuse a platform GatewayClass, set `gatewayClass.create=false`.
 The default created class is `azure-fleet-afd`, controlled by
 `networking.fleet.azure.com/afd`; it is created only when AFD is enabled.
+For platform bootstrap instead, see the
+[hub networking installer's opt-in](../hub-net-controller-manager/README.md#optionally-bootstrap-the-afd-gatewayclass).
 
 Only one release should manage that shared class/controller identity in a hub.
 The chart does not install CRDs, Gateways, HTTPRoutes, Services or Ingresses.

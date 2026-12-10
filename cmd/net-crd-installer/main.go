@@ -17,13 +17,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"go.goms.io/fleet-networking/cmd/net-crd-installer/utils"
 )
 
 var (
-	mode      = flag.String("mode", "", "Mode to run in: 'hub' or 'member' (required)")
-	isE2ETest = flag.Bool("e2e-test", false, "Whether this is running as part of E2E tests (default: false)")
+	mode                   = flag.String("mode", "", "Mode to run in: 'hub' or 'member' (required)")
+	isE2ETest              = flag.Bool("e2e-test", false, "Whether this is running as part of E2E tests (default: false)")
+	installAFDGatewayClass = flag.Bool("install-afd-gateway-class", false, "Install the default AFD GatewayClass (hub only; requires the GatewayClass CRD)")
 )
 
 const (
@@ -37,6 +39,9 @@ func main() {
 	// Validate required flags.
 	if *mode != "hub" && *mode != "member" {
 		klog.Fatal("--mode flag must be either 'hub' or 'member'")
+	}
+	if *installAFDGatewayClass && *mode != "hub" {
+		klog.Fatal("--install-afd-gateway-class requires --mode=hub")
 	}
 
 	klog.Infof("Starting network CRD installer in %s mode", *mode)
@@ -61,6 +66,11 @@ func main() {
 	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
 		klog.Fatalf("Failed to add apiextensions scheme: %v", err)
 	}
+	if *installAFDGatewayClass {
+		if err := gatewayv1.Install(scheme); err != nil {
+			klog.Fatalf("Failed to add Gateway API v1 scheme: %v", err)
+		}
+	}
 	client, err := client.New(config, client.Options{
 		Scheme: scheme,
 	})
@@ -75,6 +85,13 @@ func main() {
 	}
 
 	klog.Infof("Successfully installed %s CRDs", *mode)
+
+	if *installAFDGatewayClass {
+		if err := utils.InstallAFDGatewayClass(ctx, client); err != nil {
+			klog.Fatal(err)
+		}
+		klog.Info("Successfully ensured the default AFD GatewayClass")
+	}
 }
 
 // installCRDs installs the CRDs from the specified directory based on the mode.

@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 var (
@@ -50,6 +51,7 @@ var _ = BeforeSuite(func() {
 
 	scheme = runtime.NewScheme()
 	Expect(apiextensionsv1.AddToScheme(scheme)).Should(Succeed())
+	Expect(gatewayv1.Install(scheme)).Should(Succeed())
 
 	//+kubebuilder:scaffold:scheme
 	By("construct the k8s client")

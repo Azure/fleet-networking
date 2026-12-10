@@ -17,6 +17,27 @@ helm install hub-net-controller-manager ./charts/hub-net-controller-manager/
 
 _See [helm install](https://helm.sh/docs/helm/helm_install/) for command documentation._
 
+### Optionally bootstrap the AFD GatewayClass
+
+To create `azure-fleet-afd` independently of the hub gateway release, install
+the [required Gateway API CRDs](../hub-gateway-controller-manager/README.md#enabled-installation-prerequisites)
+on the hub first. Set `crdInstaller.enabled=true` and
+`crdInstaller.installAFDGatewayClass=true` on this chart, with
+`crdInstaller.image.tag` pointing to an installer image that supports
+`--install-afd-gateway-class`.
+
+The init container checks that the GatewayClass CRD exists and serves `v1`,
+and waits up to one minute for it to become established and usable. If the
+prerequisite is not met or the class conflicts, the init container fails and
+the hub networking pod cannot start. The installer does not install the Gateway
+API CRDs, modify a compatible existing class, or delete the class on uninstall.
+
+When deploying the [hub gateway chart](../hub-gateway-controller-manager/README.md)
+separately, set `gatewayClass.create=false` so Helm does not manage the same
+class. This is not an automatic ownership transfer for an existing Helm-managed
+class. Creating the class does not enable the AFD controller or provision Azure
+resources.
+
 ## Upgrade Chart in hub cluster
 
 ```bash
@@ -32,6 +53,8 @@ helm upgrade hub-net-controller-manager ./charts/hub-net-controller-manager/
 | image.repository | Image repository | `ghcr.io/azure/fleet-networking/hub-net-controller-manager` |
 | image.pullPolicy | Image pullPolicy | `IfNotPresent` |
 | image.tag | The image tag to use | `v0.1.0` |
+| crdInstaller.enabled | Run the Fleet networking CRD installer as an init container. | `false` |
+| crdInstaller.installAFDGatewayClass | Also create the default AFD GatewayClass; requires the installer and preinstalled Gateway API CRDs. | `false` |
 | logVerbosity | Log level. Uses V logs (klog) | `2` |
 | leaderElectionNamespace | The namespace in which the leader election resource will be created. | `fleet-system` |
 | fleetSystemNamespace | The namespace that this Helm chart is installed on and reserved by fleet. | `fleet-system` |

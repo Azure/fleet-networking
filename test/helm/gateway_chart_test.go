@@ -349,6 +349,61 @@ func TestGatewayChartLint(t *testing.T) {
 	}
 }
 
+func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
+	const enableInstaller = "crdInstaller.enabled=true"
+	const installClass = "crdInstaller.installAFDGatewayClass=true"
+	const installArg = "--install-afd-gateway-class"
+	for _, tt := range []struct {
+		name     string
+		flags    []string
+		wantInit int
+		wantAFD  bool
+		wantErr  string
+	}{
+		{name: "default"},
+		{name: "Fleet CRDs only", flags: []string{helmSetFlag, enableInstaller}, wantInit: 1},
+		{name: "AFD class opt-in", flags: []string{helmSetFlag, enableInstaller + "," + installClass}, wantInit: 1, wantAFD: true},
+		{name: "invalid opt-in", flags: []string{helmSetFlag, installClass}, wantErr: "requires crdInstaller.enabled=true"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"template", "hub-net", filepath.Join("..", "..", "charts", "hub-net-controller-manager")}
+			output, err := runHelm(t, append(args, tt.flags...)...)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(string(output), tt.wantErr) {
+					t.Fatalf("unexpected Helm result: %v\n%s", err, output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, output)
+			}
+			got := decodeRenderedChart(t, output)
+			initContainers := got.deployment.Spec.Template.Spec.InitContainers
+			if len(initContainers) != tt.wantInit {
+				t.Fatalf("unexpected init containers: %v", initContainers)
+			}
+			if len(initContainers) == 1 && slices.Contains(initContainers[0].Args, installArg) != tt.wantAFD {
+				t.Fatalf("unexpected installer arguments: %v", initContainers[0].Args)
+			}
+			var gatewayRules, wantRules []rbacv1.PolicyRule
+			for _, rule := range got.clusterRole.Rules {
+				if slices.Contains(rule.APIGroups, gatewayv1.GroupName) {
+					gatewayRules = append(gatewayRules, rule)
+				}
+			}
+			if tt.wantAFD {
+				wantRules = []rbacv1.PolicyRule{
+					{APIGroups: []string{gatewayv1.GroupName}, Resources: []string{"gatewayclasses"}, ResourceNames: []string{"azure-fleet-afd"}, Verbs: []string{verbGet}},
+					{APIGroups: []string{gatewayv1.GroupName}, Resources: []string{"gatewayclasses"}, Verbs: []string{verbCreate}},
+				}
+			}
+			if !reflect.DeepEqual(gatewayRules, wantRules) {
+				t.Fatalf("Gateway API RBAC = %v, want %v", gatewayRules, wantRules)
+			}
+		})
+	}
+}
+
 func templateArgs() []string {
 	return []string{"template", "gateway", chartPath, "--namespace", chartNamespace,
 		helmSetStringFlag, "image.repository=" + chartRepository, helmSetStringFlag, "image.tag=dev"}
@@ -377,6 +432,11 @@ func renderChart(t *testing.T, flags ...string) renderedChart {
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, output)
 	}
+	return decodeRenderedChart(t, output)
+}
+
+func decodeRenderedChart(t *testing.T, output []byte) renderedChart {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, install := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, gatewayv1.Install} {
 		if err := install(scheme); err != nil {
