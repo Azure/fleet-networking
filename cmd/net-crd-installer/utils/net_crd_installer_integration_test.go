@@ -14,7 +14,9 @@ import (
 	. "github.com/onsi/gomega"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 const (
@@ -157,6 +159,80 @@ var _ = Describe("Test CRD Installer, Create and Update CRD, E2E mode set to fal
 		}, eventuallyDuration, eventuallyInterval).Should(BeTrue(), "CRD %s should be deleted", crdName)
 	})
 })
+
+var _ = Describe("AFD GatewayClass installation", func() {
+	classKey := types.NamespacedName{Name: "azure-fleet-afd"}
+
+	It("fails when the GatewayClass CRD is missing", func() {
+		err := InstallAFDGatewayClass(ctx, k8sClient)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected missing CRD error, got %v", err)
+		Expect(err).To(MatchError(ContainSubstring("gatewayclasses.gateway.networking.k8s.io")))
+	})
+
+	It("fails when the installed GatewayClass CRD does not serve v1", func() {
+		createTestGatewayClassCRD("v1beta1")
+		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(MatchError(ContainSubstring("does not serve v1")))
+	})
+
+	It("creates the default class after the CRD is ready and leaves it unchanged on retry", func() {
+		createTestGatewayClassCRD("v1")
+		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(Succeed())
+		var created gatewayv1.GatewayClass
+		Expect(k8sClient.Get(ctx, classKey, &created)).To(Succeed())
+		Expect(created.Spec.ControllerName).To(Equal(gatewayv1.GatewayController("networking.fleet.azure.com/afd")))
+		Expect(created.Spec.ParametersRef).To(BeNil())
+
+		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(Succeed())
+		var existing gatewayv1.GatewayClass
+		Expect(k8sClient.Get(ctx, classKey, &existing)).To(Succeed())
+		Expect(existing.ResourceVersion).To(Equal(created.ResourceVersion))
+	})
+
+	It("rejects a same-name class owned by another controller", func() {
+		crd := createTestGatewayClassCRD("v1")
+		Eventually(func() error {
+			return k8sClient.Create(ctx, &gatewayv1.GatewayClass{
+				ObjectMeta: metav1.ObjectMeta{Name: classKey.Name},
+				Spec:       gatewayv1.GatewayClassSpec{ControllerName: "example.com/other"},
+			})
+		}, eventuallyDuration, eventuallyInterval).Should(Succeed(), "expected CRD %s to serve GatewayClasses", crd.Name)
+
+		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(MatchError(ContainSubstring(`existing class has controllerName "example.com/other"`)))
+		var existing gatewayv1.GatewayClass
+		Expect(k8sClient.Get(ctx, classKey, &existing)).To(Succeed())
+		Expect(existing.Spec.ControllerName).To(Equal(gatewayv1.GatewayController("example.com/other")))
+	})
+})
+
+func createTestGatewayClassCRD(version string) *apiextensionsv1.CustomResourceDefinition {
+	preserveUnknown := true
+	crd := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "gatewayclasses.gateway.networking.k8s.io",
+			Annotations: map[string]string{apiextensionsv1.KubeAPIApprovedAnnotation: "unapproved, envtest fixture"},
+		},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: gatewayv1.GroupName,
+			Scope: apiextensionsv1.ClusterScoped,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: "gatewayclasses", Kind: "GatewayClass"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: version, Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{
+					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserveUnknown},
+				},
+			}},
+		},
+	}
+	Expect(k8sClient.Create(ctx, crd)).To(Succeed())
+	DeferCleanup(func() {
+		Expect(k8sClient.Delete(ctx, crd)).To(Succeed())
+		Eventually(func() bool {
+			var existing apiextensionsv1.CustomResourceDefinition
+			return apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: crd.Name}, &existing))
+		}, eventuallyDuration, eventuallyInterval).Should(BeTrue(), "CRD %s should be deleted", crd.Name)
+	})
+	return crd
+}
 
 func updateCRDLabels(crdName string, labels map[string]string) {
 	Eventually(func() error {

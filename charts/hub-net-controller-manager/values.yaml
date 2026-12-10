@@ -13,6 +13,7 @@ image:
 # CRD installer configuration.
 crdInstaller:
   enabled: false
+  installAFDGatewayClass: false
   image:
     repository: ghcr.io/azure/fleet-networking/net-crd-installer
     pullPolicy: Always
