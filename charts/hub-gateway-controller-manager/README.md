@@ -79,7 +79,7 @@ helm upgrade --install hub-gateway ./charts/hub-gateway-controller-manager \
 
 Disabled mode creates only a Deployment, ServiceAccount and namespaced
 leader-election Role/RoleBinding. It mounts no Azure configuration, creates no
-GatewayClass or cluster RBAC, and does not initialize Gateway/Fleet informers.
+cluster RBAC, and does not initialize Gateway/Fleet informers.
 It needs neither Azure credentials nor Gateway API/Fleet CRDs. Configuring Azure
 values alone does not enable the feature.
 
@@ -138,11 +138,7 @@ helm upgrade --install hub-gateway ./charts/hub-gateway-controller-manager \
 
 The selected Secret key is mounted read-only as
 `/etc/kubernetes/provider/azure.json`. No Kubernetes Secret API permission is
-granted. To reuse a platform GatewayClass, set `gatewayClass.create=false`.
-The default created class is `azure-fleet-afd`, controlled by
-`networking.fleet.azure.com/afd`; it is created only when AFD is enabled.
-For platform bootstrap instead, see the
-[hub networking installer's opt-in](../hub-net-controller-manager/README.md#optionally-bootstrap-the-afd-gatewayclass).
+granted.
 
 On each Gateway, set `networking.fleet.azure.com/afd-resource-group` to the
 resource group **name** in the configured subscription. There is no default.
@@ -150,8 +146,12 @@ The controller binds the group before creating resources; editing the annotation
 cannot move them. Delete the Gateway, wait for cleanup, then create a new Gateway
 to use another group.
 
-Only one release should manage that shared class/controller identity in a hub.
-The chart does not install CRDs, Gateways, HTTPRoutes, Services or Ingresses.
+This chart does not create a GatewayClass. Create `azure-fleet-afd` (controller
+`networking.fleet.azure.com/afd`) with the
+[hub networking installer's opt-in](../hub-net-controller-manager/README.md#optionally-bootstrap-the-afd-gatewayclass),
+or create a class with that controller name yourself.
+
+The chart does not install CRDs, GatewayClasses, Gateways, HTTPRoutes, Services or Ingresses.
 It never writes controller-owned ServiceImports or InternalServiceExports.
 Customers need no hub ServiceImport annotations or write access.
 
@@ -174,7 +174,6 @@ custom domains or certificate management.
 | `afd.enabled` | `false` | Explicitly enable Gateway/Fleet controllers and cluster RBAC |
 | `afd.cloudConfigSecret.name` | Empty | Existing Secret in `fleetSystemNamespace`; required when enabled |
 | `afd.cloudConfigSecret.key` | `azure.json` | Selected configuration key; required when enabled |
-| `gatewayClass.create` / `gatewayClass.name` | `true` / `azure-fleet-afd` | Enabled-only optional class |
 | `serviceAccount.create` / `serviceAccount.name` | `true` / Generated | Set create=false and supply a name to reuse an existing account |
 | `serviceAccount.annotations` | `{}` | Annotations on the chart-created account |
 | `podLabels` / `podAnnotations` | `{}` | Platform projection/metadata; selector labels cannot be overridden |

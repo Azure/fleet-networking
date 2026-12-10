@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -27,6 +28,23 @@ import (
 )
 
 const gatewayControllerName = gatewayv1.GatewayController("networking.fleet.azure.com/afd")
+
+var _ = Describe("AFD GatewayClass installed by net-crd-installer", func() {
+	It("exists with the AFD controller name", func() {
+		var class gatewayv1.GatewayClass
+		Expect(hubCluster.Client().Get(ctx, types.NamespacedName{Name: "azure-fleet-afd"}, &class)).To(Succeed())
+		Expect(class.Spec.ControllerName).To(Equal(gatewayControllerName))
+		if os.Getenv("ENABLE_GATEWAY_API") != "true" {
+			return
+		}
+		Eventually(func() error {
+			if err := hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(&class), &class); err != nil {
+				return err
+			}
+			return currentGatewayCondition(class.Status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted", class.Generation)
+		}, framework.PollTimeout, framework.PollInterval).Should(Succeed())
+	})
+})
 
 // The optional controller checks use synthetic backends, not real AFD traffic.
 var _ = Describe("Gateway API contract", Ordered, func() {

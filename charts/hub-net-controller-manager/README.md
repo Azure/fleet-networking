@@ -19,8 +19,8 @@ _See [helm install](https://helm.sh/docs/helm/helm_install/) for command documen
 
 ### Optionally bootstrap the AFD GatewayClass
 
-To create `azure-fleet-afd` independently of the hub gateway release, install
-the [required Gateway API CRDs](../hub-gateway-controller-manager/README.md#enabled-installation-prerequisites)
+The [hub gateway chart](../hub-gateway-controller-manager/README.md) does not
+create a GatewayClass. To create `azure-fleet-afd`, install the [required Gateway API CRDs](../hub-gateway-controller-manager/README.md#enabled-installation-prerequisites)
 on the hub first. Set `crdInstaller.enabled=true` and
 `crdInstaller.installGatewayClasses=true` on this chart, with
 `crdInstaller.image.tag` pointing to an installer image that supports
@@ -32,11 +32,7 @@ and waits up to one minute for it to become established and usable. If the
 prerequisite is not met or the class conflicts, the init container fails and
 the hub networking pod cannot start. The installer does not install the Gateway
 API CRDs, modify a compatible existing class, or delete the class on uninstall.
-
-When deploying the [hub gateway chart](../hub-gateway-controller-manager/README.md)
-separately, set `gatewayClass.create=false` so Helm does not manage the same
-class. This is not an automatic ownership transfer for an existing Helm-managed
-class. Creating the class does not enable the AFD controller or provision Azure
+Creating the class does not enable the AFD controller or provision Azure
 resources.
 
 ## Upgrade Chart in hub cluster
