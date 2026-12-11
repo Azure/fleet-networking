@@ -84,7 +84,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 		}, metav1.ConditionFalse},
 		{"TLS references unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			g.Spec.Listeners[0].Protocol = gatewayv1.HTTPSProtocolType
-			g.Spec.Listeners[0].TLS = &gatewayv1.GatewayTLSConfig{CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "certificate"}}}
+			g.Spec.Listeners[0].TLS = &gatewayv1.ListenerTLSConfig{CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "certificate"}}}
 		}, metav1.ConditionFalse},
 		{"conflicting listeners", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			second := g.Spec.Listeners[0]
@@ -93,7 +93,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 		}, metav1.ConditionFalse},
 		{"stale class acceptance", func(_ *gatewayv1.Gateway, c *gatewayv1.GatewayClass) { c.Generation++ }, metav1.ConditionFalse},
 		{"static address unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
-			g.Spec.Addresses = []gatewayv1.GatewayAddress{{Value: "10.0.0.1"}}
+			g.Spec.Addresses = []gatewayv1.GatewaySpecAddress{{Value: "10.0.0.1"}}
 		}, metav1.ConditionFalse},
 	}
 	for _, tt := range tests {
@@ -133,9 +133,9 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 				programmed == nil || programmed.Status != metav1.ConditionFalse || len(got.Status.Addresses) != 0 || len(got.Finalizers) != 0 {
 				t.Fatalf("incorrect control-plane state: %#v", got)
 			}
-			if gateway.Spec.Listeners[0].TLS != nil {
+			if listener := gateway.Spec.Listeners[0]; listener.TLS != nil && len(listener.TLS.CertificateRefs) != 0 {
 				resolved := meta.FindStatusCondition(got.Status.Listeners[0].Conditions, "ResolvedRefs")
-				if resolved == nil || resolved.Status != metav1.ConditionUnknown {
+				if resolved == nil || resolved.Status != metav1.ConditionUnknown || resolved.Reason != string(gatewayv1.ListenerReasonPending) {
 					t.Fatalf("unread TLS references claimed resolved: %#v", got.Status.Listeners)
 				}
 			}

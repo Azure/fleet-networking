@@ -29,14 +29,26 @@ import (
 // It revalidates uncached intent before publishing readiness; the caller persists status.
 func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewayv1.Gateway,
 	model *gatewaymodel.GlobalGateway, staging *gatewayStaging) (bool, error) {
-	if staging == nil || staging.http == nil || model == nil || gateway.UID != staging.uid ||
-		gateway.Generation != staging.generation || !reflect.DeepEqual(*model, staging.model) {
+	if staging == nil || staging.http == nil || gateway.UID != staging.uid || gateway.Generation != staging.generation {
+		return false, nil
+	}
+	if model == nil || !reflect.DeepEqual(*model, staging.model) {
+		// HTTP discards stale results and reconciles again; programmed HTTPS must also
+		// request guarded suspension because the mismatch may reflect TLS revocation.
+		if r.EnableOriginTLS && staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
+			isHTTPSModel(staging.model) {
+			return false, errProvisioningIntentChanged
+		}
 		return false, nil
 	}
 	result := staging.http
-	message := fmt.Sprintf("AFD private HTTP graph: %s", result.State)
+	protocol := "HTTP"
+	if isHTTPSModel(*model) {
+		protocol = gatewaymodel.ProtocolHTTPS
+	}
+	message := fmt.Sprintf("AFD private %s graph: %s", protocol, result.State)
 	if staging.err != nil {
-		setHTTPPreviewStatus(gateway, false, "AFD private HTTP provisioning failed: "+staging.err.Error())
+		setHTTPPreviewStatus(gateway, false, "AFD private "+protocol+" provisioning failed: "+staging.err.Error())
 		return false, staging.err
 	}
 	switch result.State {
@@ -67,7 +79,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 			setHTTPPreviewStatus(gateway, false, "AFD ready evidence is no longer current: "+err.Error())
 			return false, err
 		}
-		setHTTPPreviewStatus(gateway, true, "Observed complete enabled AFD Premium private HTTP configuration; Private Link approval, edge propagation and live application health are independent")
+		setHTTPPreviewStatus(gateway, true, httpReadyMessage(*model, protocol))
 		gateway.Status.Addresses = []gatewayv1.GatewayStatusAddress{{Type: ptr.To(gatewayv1.HostnameAddressType), Value: host}}
 		return true, nil
 	default:
@@ -75,6 +87,65 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		setHTTPPreviewStatus(gateway, false, err.Error())
 		return false, err
 	}
+}
+
+func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *gatewayv1.Gateway,
+	staging *gatewayStaging, cause error) error {
+	if cause == nil || staging == nil || staging.err != nil || staging.http == nil ||
+		staging.http.State != frontdoor.HTTPPreviewProgrammed {
+		return cause
+	}
+	_, err := r.suspendUncertainTLS(ctx, gateway, cause)
+	return err
+}
+
+func httpReadyMessage(model gatewaymodel.GlobalGateway, protocol string) string {
+	// A byte budget also satisfies the Gateway API's 32,768-character limit.
+	const messageLimit = 32768
+	dependency := "Private Link approval"
+	if protocol == gatewaymodel.ProtocolHTTPS {
+		dependency = "certificate trust"
+	}
+	message := fmt.Sprintf("Observed complete enabled AFD Premium private %s configuration; %s, edge propagation and live application health are independent", protocol, dependency)
+	seen := make(map[string]bool)
+	var degraded []gatewaymodel.Backend
+	excluded := 0
+	for _, route := range model.Routes {
+		for _, rule := range route.Rules {
+			for _, backend := range rule.Backends {
+				key := backend.Namespace + "/" + backend.Name
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if len(backend.ExcludedOrigins) == 0 {
+					continue
+				}
+				degraded = append(degraded, backend)
+				excluded += len(backend.ExcludedOrigins)
+			}
+		}
+	}
+	if len(degraded) == 0 {
+		return message
+	}
+	message += fmt.Sprintf("; reduced capacity: %d degraded backends, %d excluded member bindings", len(degraded), excluded)
+	if protocol == gatewaymodel.ProtocolHTTPS {
+		// HTTP diagnostics describe eligibility, not HTTPS's member-isolation guarantee.
+		message += " verified absent from owned origin inventory"
+	}
+	omittedFormat := "; %d additional degraded backends omitted"
+	omittedBudget := len(fmt.Sprintf(omittedFormat, len(degraded)))
+	for i, backend := range degraded {
+		details := backend.ExcludedOrigins[:min(5, len(backend.ExcludedOrigins))]
+		detail := fmt.Sprintf("; degraded %s/%s: %d eligible origins, %d excluded members (showing %d): %v",
+			backend.Namespace, backend.Name, len(backend.Origins), len(backend.ExcludedOrigins), len(details), details)
+		if len(message)+len(detail)+omittedBudget > messageLimit {
+			return message + fmt.Sprintf(omittedFormat, len(degraded)-i)
+		}
+		message += detail
+	}
+	return message
 }
 
 func setHTTPPreviewStatus(gateway *gatewayv1.Gateway, ready bool, message string) {
@@ -127,8 +198,15 @@ func (r *Reconciler) suspendUnprogrammableGateway(ctx context.Context, gateway *
 		suspension: &frontdoor.EndpointSuspensionResult{}}
 	owner, err := r.unprogrammableOwner(ctx, gateway)
 	if err != nil {
-		staging.err = err
-		return staging, err
+		// Initial resolution found unprogrammable intent. HTTPS fails closed if
+		// withdrawal revalidation fails rather than retaining potentially revoked
+		// authorization; the fallback independently rechecks ownership before suspension.
+		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
+		if suspended != nil {
+			return suspended, suspendErr
+		}
+		staging.err = suspendErr
+		return staging, suspendErr
 	}
 	start := time.Now()
 	*staging.suspension, staging.err = r.suspendEndpoint(ctx, owner)
@@ -151,7 +229,7 @@ func (r *Reconciler) unprogrammableOwner(ctx context.Context, gateway *gatewayv1
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 		return frontdoor.GatewayOwner{}, errProvisioningIntentChanged
 	}
-	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class, false)
+	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class, false, r.EnableOriginTLS)
 	if err != nil {
 		return frontdoor.GatewayOwner{}, err
 	}

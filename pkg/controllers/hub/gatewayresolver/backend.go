@@ -43,36 +43,23 @@ func (e *ResolutionError) Error() string {
 // backend on failure. The caller must enforce ReferenceGrant authorization before
 // invoking Resolve for a cross-namespace reference.
 func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleetnetv1alpha1.ServiceImport,
-	exports []fleetnetv1alpha1.InternalServiceExport) (gatewaymodel.Backend, error) {
-	if ptr.Deref(ref.Group, "") != gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group) ||
-		ptr.Deref(ref.Kind, "Service") != serviceImportKind {
-		return resolutionFailure("InvalidKind", false, "only %s/ServiceImport backends are supported", fleetnetv1alpha1.GroupVersion.Group)
-	}
-	namespace := string(ptr.Deref(ref.Namespace, gatewayv1.Namespace(routeNamespace)))
-	if namespace == "" || ref.Name == "" || service == nil || service.Namespace != namespace ||
-		service.Name != string(ref.Name) || service.DeletionTimestamp != nil {
-		return resolutionFailure("BackendNotFound", false, "ServiceImport %s/%s is unavailable", namespace, ref.Name)
-	}
-	weight := ptr.Deref(ref.Weight, 1)
-	if weight < 0 || weight > 1000000 || len(ref.Filters) != 0 {
-		return resolutionFailure("UnsupportedValue", false, "backend weight must be in [0, 1000000] and backend filters are not supported")
-	}
-	if err := validateHTTPPort(ref.Port, service.Status.Ports); err != nil {
+	exports []fleetnetv1alpha1.InternalServiceExport, originTLS ...bool) (gatewaymodel.Backend, error) {
+	secure := len(originTLS) != 0 && originTLS[0]
+	backend, err := resolveBackendReference(routeNamespace, ref, service, secure)
+	if err != nil {
 		return gatewaymodel.Backend{}, err
 	}
-	if err := annotations.ValidateServiceImportAnnotations(service.Annotations); err != nil {
-		return resolutionFailure("UnsupportedConfiguration", true, "%v", err)
-	}
-	if service.Status.Type != "" && service.Status.Type != fleetnetv1alpha1.ClusterSetIP {
-		return resolutionFailure("UnsupportedTopology", true, "headless ServiceImports are not supported")
-	}
+	namespace := backend.Namespace
 	exportsByCluster, err := selectBackendExports(namespace, service, exports)
 	if err != nil {
 		return gatewaymodel.Backend{}, err
 	}
-	backend := gatewaymodel.Backend{
-		Namespace: namespace, Name: service.Name, Port: int32(*ref.Port),
-		RouteWeight: weight, HealthProbe: gatewaymodel.HTTPPreviewHealthProbe(),
+	if secure {
+		if err := validateTLSInventory(namespace, service, exportsByCluster, exports); err != nil {
+			return gatewaymodel.Backend{}, err
+		}
+		backend.TargetUID = string(service.UID)
+		backend.HealthProbe = gatewaymodel.HTTPSHealthProbe()
 	}
 	clusterNames := make([]string, 0, len(exportsByCluster))
 	for cluster := range exportsByCluster {
@@ -82,13 +69,18 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 	for _, cluster := range clusterNames {
 		export := exportsByCluster[cluster]
 		if export == nil {
+			if secure {
+				return resolutionFailure("IncompleteInventory", true, "cluster %q is listed but its export is absent", cluster)
+			}
 			// Export deletion and ServiceImport aggregation are not atomic.
+			backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: "ExportUnavailable"})
 			continue
 		}
 		origin, err := resolveExportOrigin(namespace, service, export)
 		if err != nil {
 			var unavailable *ResolutionError
 			if errors.As(err, &unavailable) && unavailable.Reason == "PrivateOriginUnavailable" {
+				backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: unavailable.Reason})
 				// Discovery delay must not withdraw other ready private members.
 				continue
 			}
@@ -104,7 +96,53 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 	return backend, nil
 }
 
-func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.ServicePort) error {
+func resolveBackendReference(routeNamespace string, ref gatewayv1.HTTPBackendRef,
+	service *fleetnetv1alpha1.ServiceImport, secure bool) (gatewaymodel.Backend, error) {
+	if ptr.Deref(ref.Group, "") != gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group) ||
+		ptr.Deref(ref.Kind, "Service") != serviceImportKind {
+		return resolutionFailure("InvalidKind", false, "only %s/ServiceImport backends are supported", fleetnetv1alpha1.GroupVersion.Group)
+	}
+	namespace := string(ptr.Deref(ref.Namespace, gatewayv1.Namespace(routeNamespace)))
+	if namespace == "" || ref.Name == "" || service == nil || service.Namespace != namespace ||
+		service.Name != string(ref.Name) || service.DeletionTimestamp != nil {
+		return resolutionFailure("BackendNotFound", false, "ServiceImport %s/%s is unavailable", namespace, ref.Name)
+	}
+	weight := ptr.Deref(ref.Weight, 1)
+	if weight < 0 || weight > 1000000 || len(ref.Filters) != 0 {
+		return resolutionFailure("UnsupportedValue", false, "backend weight must be in [0, 1000000] and backend filters are not supported")
+	}
+	if err := validateHTTPPort(ref.Port, service.Status.Ports, secure); err != nil {
+		return gatewaymodel.Backend{}, err
+	}
+	if err := annotations.ValidateServiceImportAnnotations(service.Annotations); err != nil {
+		return resolutionFailure("UnsupportedConfiguration", true, "%v", err)
+	}
+	if service.Status.Type != "" && service.Status.Type != fleetnetv1alpha1.ClusterSetIP {
+		return resolutionFailure("UnsupportedTopology", true, "headless ServiceImports are not supported")
+	}
+	return gatewaymodel.Backend{
+		Namespace: namespace, Name: service.Name, Port: *ref.Port,
+		RouteWeight: weight, HealthProbe: gatewaymodel.HTTPPreviewHealthProbe(),
+	}, nil
+}
+
+func validateTLSInventory(namespace string, service *fleetnetv1alpha1.ServiceImport,
+	selected map[string]*fleetnetv1alpha1.InternalServiceExport, exports []fleetnetv1alpha1.InternalServiceExport) error {
+	if service.UID == "" {
+		return newResolutionError("InvalidExport", true, "TLS backend requires ServiceImport UID")
+	}
+	for i := range exports {
+		source := exports[i].Spec.ServiceReference
+		if exports[i].DeletionTimestamp == nil && source.Namespace == namespace && source.Name == service.Name {
+			if _, exists := selected[source.ClusterID]; !exists {
+				return newResolutionError("IncompleteInventory", true, "export inventory and ServiceImport membership disagree")
+			}
+		}
+	}
+	return nil
+}
+
+func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.ServicePort, originTLS ...bool) error {
 	if number == nil || *number < 1 || *number > 65535 {
 		return newResolutionError("PortNotFound", false, "a valid ServiceImport backend port is required")
 	}
@@ -112,7 +150,7 @@ func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.Ser
 	var exists bool
 	for i := range ports {
 		port := &ports[i]
-		if port.Port != int32(*number) {
+		if port.Port != *number {
 			continue
 		}
 		exists = true
@@ -127,7 +165,11 @@ func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.Ser
 	if !exists {
 		return newResolutionError("PortNotFound", false, "ServiceImport has no port %d", *number)
 	}
-	if selected == nil || (ptr.Deref(selected.AppProtocol, "") != "" && *selected.AppProtocol != "http") {
+	secure := len(originTLS) != 0 && originTLS[0]
+	if secure && (selected == nil || ptr.Deref(selected.AppProtocol, "") != "https") {
+		return newResolutionError("UnsupportedProtocol", false, "HTTPS requires an explicit https appProtocol on the selected TCP Service port")
+	}
+	if !secure && (selected == nil || (ptr.Deref(selected.AppProtocol, "") != "" && *selected.AppProtocol != "http")) {
 		return newResolutionError("UnsupportedProtocol", false, "the HTTP preview requires a TCP port with absent or http appProtocol")
 	}
 	return nil

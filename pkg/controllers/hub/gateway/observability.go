@@ -41,6 +41,7 @@ const (
 	graphSuspendDenied            = "suspend_denied"
 	graphReconcileHTTP            = "reconcile_http"
 	graphSuspendInvalid           = "suspend_invalid"
+	graphSuspendUncertainTLS      = "suspend_uncertain_tls"
 	afdRequestTimedOut            = "request timed out"
 )
 
@@ -94,12 +95,21 @@ func logGatewayStaging(ctx context.Context, staging *gatewayStaging, err error) 
 	if staging.http != nil {
 		result = staging.http.Staging
 		message = "AFD private HTTP graph progress"
+		if isHTTPSModel(staging.model) {
+			message = "AFD private HTTPS graph progress"
+		}
 		logger = logger.WithValues("state", staging.http.State, "diagnostic", staging.http.Diagnostic)
 	}
 	logger.V(2).Info(message, "stagingRoots", result.Roots.State, "stagingRoute", result.Route.State,
 		"stagingBackends", result.Route.Backends.State, "stagingInventoryVerified", result.InventoryVerified,
 		"staleOriginsPending", result.StaleOriginsPending,
 		"stagingPendingApprovals", len(result.Route.Backends.Origins.PendingApprovals))
+}
+
+func logGatewayTLSSuspension(ctx context.Context, result frontdoor.EndpointSuspensionResult, cause, err error) {
+	logGatewayOperationFailure(ctx, graphSuspendUncertainTLS, err)
+	klog.FromContext(ctx).V(2).Info("AFD TLS safety suspension progress", "state", result.State,
+		"cause", afdFailureCause(cause), "failed", err != nil)
 }
 
 func logPersistedGatewayStatus(ctx context.Context, gateway *gatewayv1.Gateway, err error) {
@@ -111,6 +121,9 @@ func logPersistedGatewayStatus(ctx context.Context, gateway *gatewayv1.Gateway, 
 		return
 	}
 	logger := klog.FromContext(ctx)
+	if condition := meta.FindStatusCondition(gateway.Status.Conditions, string(gatewayv1.GatewayConditionAccepted)); condition != nil {
+		logger = logger.WithValues("accepted", condition.Status, "acceptedReason", condition.Reason)
+	}
 	if condition := meta.FindStatusCondition(gateway.Status.Conditions, string(gatewayv1.GatewayConditionProgrammed)); condition != nil {
 		logger = logger.WithValues("programmed", condition.Status, "reason", condition.Reason,
 			"observedGeneration", condition.ObservedGeneration)
@@ -215,6 +228,9 @@ func afdFailureCause(err error) string {
 		}
 		return "network request failed"
 	}
+	if errors.Is(err, errProvisioningIntentChanged) {
+		return "provisioning intent changed"
+	}
 	return "unclassified operation failure"
 }
 
@@ -287,6 +303,11 @@ func (r *Reconciler) recordHTTPPreviewEvent(gateway *gatewayv1.Gateway, result *
 		return
 	}
 	if result.State == frontdoor.HTTPPreviewProgrammed {
+		if isHTTPSGateway(gateway) {
+			r.Recorder.Eventf(gateway, nil, corev1.EventTypeNormal, "AFDHTTPSProgrammed", "ProgramAFDHTTPS",
+				"Observed enabled private HTTPS graph and published its generated hostname; certificate trust and live application health are independent. Inspect status for excluded members and reduced capacity.")
+			return
+		}
 		r.Recorder.Eventf(gateway, nil, corev1.EventTypeNormal, "AFDHTTPProgrammed", "ProgramAFDHTTP",
 			"Observed complete enabled AFD Premium private HTTP graph and published its Azure hostname; live application health is not implied.")
 	} else if len(result.Staging.Route.Backends.Origins.PendingApprovals) != 0 {

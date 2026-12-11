@@ -22,7 +22,7 @@ import (
 
 const gatewayCacheReadinessCheck = "gateway-cache"
 
-func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager) error {
+func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager, originTLS bool) error {
 	objects := []client.Object{
 		&gatewayv1.GatewayClass{},
 		&gatewayv1.Gateway{},
@@ -31,6 +31,10 @@ func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager) error 
 		&fleetnetv1alpha1.ServiceImport{},
 		&fleetnetv1alpha1.InternalServiceExport{},
 		&corev1.Namespace{},
+	}
+	if originTLS {
+		// Require the v1 policy informer to initialize and sync, like other Gateway APIs.
+		objects = append(objects, &gatewayv1.BackendTLSPolicy{})
 	}
 	informers := make([]cache.Informer, 0, len(objects))
 	informerCache := mgr.GetCache()

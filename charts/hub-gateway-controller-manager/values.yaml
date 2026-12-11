@@ -3,6 +3,9 @@ fleetSystemNamespace: fleet-system
 nameOverride: ""
 fullnameOverride: ""
 
+# Active only with afd.enabled; requires preinstalled origin TLS CRDs.
+enableOriginTLS: true
+
 # Select an image explicitly; verify that the chosen release has been published.
 image:
   repository: ""

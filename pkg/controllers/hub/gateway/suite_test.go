@@ -129,8 +129,9 @@ var _ = BeforeSuite(func() {
 		Client: manager.GetClient(), APIReader: manager.GetAPIReader(),
 		OriginObserver: integrationProvider, ProfileCleanup: integrationProvider,
 		HTTPProvisioner: integrationProvider, Recorder: integrationRecorder,
+		EnableOriginTLS: true,
 	}).SetupWithManager(manager)).To(Succeed())
-	Expect((&httproute.Reconciler{Client: manager.GetClient()}).SetupWithManager(manager)).To(Succeed())
+	Expect((&httproute.Reconciler{Client: manager.GetClient(), EnableOriginTLS: true}).SetupWithManager(manager)).To(Succeed())
 	done := make(chan error, 1)
 	DeferCleanup(func() {
 		cancel()

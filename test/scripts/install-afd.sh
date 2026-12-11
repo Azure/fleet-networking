@@ -8,6 +8,16 @@ source "$(dirname "${BASH_SOURCE[0]}")/e2e-config.sh"
 if [[ "$ENABLE_AZURE_FRONT_DOOR" != true ]]; then
   exit 0
 fi
+if [[ "$ENABLE_ORIGIN_TLS" == true ]]; then
+  policy_crd="$(go list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)/config/crd/standard/gateway.networking.k8s.io_backendtlspolicies.yaml"
+  if [[ ! -f "$policy_crd" ]]; then
+    echo "error: pinned standard BackendTLSPolicy CRD is missing" >&2
+    exit 1
+  fi
+  kubectl --context hub-admin apply --server-side -f "$policy_crd"
+  kubectl --context hub-admin wait --for=condition=Established --timeout=60s \
+    crd/backendtlspolicies.gateway.networking.k8s.io
+fi
 tenant="$(az account show --subscription "$AZURE_SUBSCRIPTION_ID" --query tenantId -o tsv)"
 
 cloud_config() {
@@ -96,5 +106,5 @@ helm install hub-gateway-controller-manager ./charts/hub-gateway-controller-mana
   --set-string "serviceAccount.name=$AFD_PROOF_CONTROLLER_DEPLOYMENT" \
   --set-string "image.repository=${AFD_PROOF_CONTROLLER_IMAGE%:*}" \
   --set-string "image.tag=${AFD_PROOF_CONTROLLER_IMAGE##*:}" \
-  --set afd.enabled=true --set-string "afd.resourceGroup=$AZURE_RESOURCE_GROUP" \
+  --set afd.enabled=true --set "enableOriginTLS=$ENABLE_ORIGIN_TLS" --set-string "afd.resourceGroup=$AZURE_RESOURCE_GROUP" \
   --set afd.cloudConfigSecret.name=afd-cloud-config --wait --timeout 10m

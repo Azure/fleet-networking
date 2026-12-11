@@ -7,14 +7,17 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
@@ -53,7 +56,11 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	// Namespace denial must not wait for backend resolution or a complete model.
 	if staging, err := r.suspendDeniedReferences(ctx, gateway); staging != nil || err != nil {
-		return staging, err
+		if staging != nil {
+			return staging, err
+		}
+		// Unknown inventory must not bypass TLS isolation or replace a staged denial.
+		return r.suspendUncertainTLS(ctx, gateway, err)
 	}
 	var class gatewayv1.GatewayClass
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
@@ -64,7 +71,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	model, err := r.resolve(ctx, gateway.DeepCopy(), &class)
 	if err != nil {
-		return nil, err
+		return r.suspendUncertainTLS(ctx, gateway, err)
 	}
 	if model == nil {
 		if r.HTTPProvisioner != nil {
@@ -82,8 +89,13 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	owner, err := r.prepareProvisioning(ctx, gateway, *model)
 	if err != nil {
-		staging.err = err
-		return staging, err
+		// Preparation revalidates intent after resolution, before the provider runs.
+		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
+		if suspended != nil {
+			return suspended, suspendErr
+		}
+		staging.err = suspendErr
+		return staging, suspendErr
 	}
 	start := time.Now()
 	if r.HTTPProvisioner != nil {
@@ -95,6 +107,37 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	staging.result, staging.err = r.GraphStager.StageDisabledGraph(ctx, owner, *model)
 	r.recordGraphOperation(gateway, graphStageDisabled, time.Since(start), staging.err)
 	return staging, staging.err
+}
+
+// Loss of TLS inventory must not leave an owned endpoint serving indefinitely.
+// Current UID/generation, class controller, hub identity and finalizer still gate
+// suspension; uncertainty never authorizes provisioning or adopting resources.
+func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
+	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
+	// not just the supported single-listener shape.
+	if !r.EnableOriginTLS || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+		return listener.Protocol == gatewayv1.HTTPSProtocolType
+	}) {
+		return nil, cause
+	}
+	hubUID, err := r.provisioningHubUID(ctx)
+	if err != nil {
+		return nil, errors.Join(cause, err)
+	}
+	current, _, err := r.currentGatewayIdentity(ctx, expected, hubUID)
+	if err != nil {
+		return nil, errors.Join(cause, err)
+	}
+	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
+		return nil, cause
+	}
+	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}
+	start := time.Now()
+	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
+	r.recordGraphOperation(current, graphSuspendUncertainTLS, time.Since(start), suspendErr)
+	logGatewayTLSSuspension(ctx, suspension, cause, suspendErr)
+	staging := &gatewayStaging{uid: current.UID, generation: current.Generation, invalid: true, suspension: &suspension, err: suspendErr}
+	return staging, errors.Join(cause, suspendErr)
 }
 
 func applyGraphStaging(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGateway, staging *gatewayStaging) {

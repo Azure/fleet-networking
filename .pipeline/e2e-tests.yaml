@@ -11,6 +11,26 @@ parameters:
   - name: serviceConnection
     type: string
     default: 'aks-devinfra-fleet-networking-e2e-wif'
+  - name: azureSubscriptionId
+    displayName: Azure subscription ID (use-pipeline-variable keeps AZURE_SUBSCRIPTION_ID)
+    type: string
+    default: 'use-pipeline-variable'
+  - name: originTLSHostname
+    displayName: Origin TLS hostname (use-pipeline-variable keeps ORIGIN_TLS_HOSTNAME)
+    type: string
+    default: 'use-pipeline-variable'
+  - name: afdOnly
+    type: boolean
+    default: false
+  - name: originKeyVaultName
+    type: string
+    default: 'akse2efleetkeyvault'
+  - name: originCertificateSecretName
+    type: string
+    default: 'fleet-e2e-afd-custom-domain-cert'
+  - name: originCertificateSecretVersion
+    type: string
+    default: 'latest'
   - name: scenarios
     type: object
     default:
@@ -50,6 +70,12 @@ parameters:
           E2E_JOB_TIMEOUT: 900
           E2E_TEST_TIMEOUT: 610
 
+variables:
+  ${{ if ne(parameters.azureSubscriptionId, 'use-pipeline-variable') }}:
+    AZURE_SUBSCRIPTION_ID: ${{ parameters.azureSubscriptionId }}
+  ${{ if ne(parameters.originTLSHostname, 'use-pipeline-variable') }}:
+    ORIGIN_TLS_HOSTNAME: ${{ parameters.originTLSHostname }}
+
 pool:
   vmImage: ubuntu-24.04
 
@@ -57,6 +83,7 @@ jobs:
   - ${{ each scenario in parameters.scenarios }}:
     - job: ${{ scenario.key }}
       displayName: Fleet networking E2E (${{ scenario.value.SCENARIO }})
+      condition: and(succeeded(), or(eq('${{ parameters.afdOnly }}', 'false'), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true')))
       timeoutInMinutes: ${{ scenario.value.E2E_JOB_TIMEOUT }}
       cancelTimeoutInMinutes: 110
       variables:
@@ -64,8 +91,15 @@ jobs:
         AZURE_NETWORK_SETTING: ${{ scenario.value.AZURE_NETWORK_SETTING }}
         ENABLE_TRAFFIC_MANAGER: ${{ lower(scenario.value.ENABLE_TRAFFIC_MANAGER) }}
         ENABLE_AZURE_FRONT_DOOR: ${{ lower(scenario.value.ENABLE_AZURE_FRONT_DOOR) }}
+        # AFD CI requires HTTPS; local shell/chart opt-outs remain available.
+        ENABLE_AFD_PRIVATE_HTTPS_PROOF: '$(ENABLE_AZURE_FRONT_DOOR)'
+        ENABLE_ORIGIN_TLS: '$(ENABLE_AFD_PRIVATE_HTTPS_PROOF)'
+        ORIGIN_AKV_NAME: ${{ parameters.originKeyVaultName }}
+        ORIGIN_AKV_CERT_NAME: ${{ parameters.originCertificateSecretName }}
+        ORIGIN_AKV_CERT_VERSION: ${{ parameters.originCertificateSecretVersion }}
         AZURE_RESOURCE_GROUP: 'fleet-networking-e2e'
         E2E_RUN_ID: '$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
+        ORIGIN_TLS_NAMESPACE: 'https-proof-$(E2E_RUN_ID)'
         ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL: '$(ENABLE_AZURE_FRONT_DOOR)'
         RETAIN_AFD_E2E_SETUP: 'false'
         BUILDX_BUILDER_NAME: 'fleet-e2e-$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
@@ -98,8 +132,11 @@ jobs:
 
         - bash: |
             set -euo pipefail
-            : "${AZURE_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID as a non-secret ADO pipeline variable}"
-            for tool in az docker helm kubectl jq yq make timeout sha256sum; do
+            : "${AZURE_SUBSCRIPTION_ID:?Set azureSubscriptionId or the non-secret AZURE_SUBSCRIPTION_ID pipeline variable}"
+            if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+              : "${ORIGIN_TLS_HOSTNAME:?Set originTLSHostname or the non-secret ORIGIN_TLS_HOSTNAME pipeline variable}"
+            fi
+            for tool in az docker helm kubectl jq yq make timeout sha256sum openssl base64; do
               command -v "$tool"
             done
             go version
@@ -114,6 +151,40 @@ jobs:
             mkdir -p "$LOG_DIR"
           displayName: Check E2E prerequisites
           timeoutInMinutes: 15
+
+        - task: AzureCLI@2
+          displayName: Check AFD backend private key access
+          condition: and(succeeded(), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true'))
+          timeoutInMinutes: 5
+          inputs:
+            azureSubscription: ${{ parameters.serviceConnection }}
+            scriptType: bash
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            visibleAzLogin: false
+            inlineScript: |
+              set +x
+              set -euo pipefail
+              : "${ORIGIN_AKV_NAME:?Set the originKeyVaultName pipeline parameter}"
+              : "${ORIGIN_AKV_CERT_NAME:?Set the originCertificateSecretName pipeline parameter}"
+              # Resolve once so rotation cannot change the certificate between tasks.
+              if [[ "${ORIGIN_AKV_CERT_VERSION:-}" == latest ]]; then
+                secret_id="$(az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
+                  --name "$ORIGIN_AKV_CERT_NAME" --query id -o tsv --only-show-errors)"
+                ORIGIN_AKV_CERT_VERSION="${secret_id##*/}"
+              fi
+              if [[ ! "${ORIGIN_AKV_CERT_VERSION:-}" =~ ^[0-9a-fA-F]{32}$ ]]; then
+                echo "error: originCertificateSecretVersion must resolve to an exact 32-hex-digit backing-secret version" >&2
+                exit 1
+              fi
+              az keyvault secret show --vault-name "$ORIGIN_AKV_NAME" \
+                --name "$ORIGIN_AKV_CERT_NAME" --version "$ORIGIN_AKV_CERT_VERSION" \
+                --query value -o tsv --only-show-errors |
+                base64 --decode |
+                openssl pkcs12 -passin pass: -nocerts -nodes |
+                openssl pkey -noout -check >/dev/null
+              echo "##vso[task.setvariable variable=ORIGIN_AKV_CERT_VERSION]$ORIGIN_AKV_CERT_VERSION"
+              echo "AFD backend private key access verified."
 
         - task: AzureCLI@2
           displayName: Set up E2E environment
@@ -162,7 +233,11 @@ jobs:
               if [[ "$ENABLE_TRAFFIC_MANAGER" == true || "$ENABLE_AZURE_FRONT_DOOR" == true ]]; then
                 sleep 5m
               fi
-              make e2e-tests
+              if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+                bash test/scripts/origin-tls-e2e.sh
+              else
+                make e2e-tests
+              fi
           env:
             AZURE_TOKEN_CREDENTIALS: AzureCLICredential
 

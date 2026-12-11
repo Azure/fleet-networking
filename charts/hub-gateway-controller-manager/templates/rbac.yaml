@@ -37,6 +37,14 @@ metadata:
   name: {{ $clusterRole }}
 # Fleet inputs are controller-owned: observation never needs backend write access.
 rules:
+  {{- if .Values.enableOriginTLS }}
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["backendtlspolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["backendtlspolicies/status"]
+    verbs: ["get", "update", "patch"]
+  {{- end }}
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gatewayclasses", "gateways", "httproutes", "referencegrants"]
     verbs: ["get", "list", "watch"]
