@@ -21,13 +21,13 @@ import (
 )
 
 type certificatePipelineStep struct {
-	Task, DisplayName, Condition string
-	Bash                         string
-	Inputs                       struct {
-		InlineScript, AzureSubscription string
+	DisplayName, Bash string
+	Inputs            struct {
+		InlineScript string
 	}
 }
 
+// Extract commands for behavioral tests, not assertions about CI wiring.
 func certificatePipelineSteps(t *testing.T) []certificatePipelineStep {
 	t.Helper()
 	var pipeline struct {
@@ -48,30 +48,6 @@ func certificatePipelineSteps(t *testing.T) []certificatePipelineStep {
 	}
 	t.Fatal("E2E pipeline job not found")
 	return nil
-}
-
-func TestAFDCertificatePreflightGatesSetupAndPreservesServiceConnection(t *testing.T) {
-	steps := certificatePipelineSteps(t)
-	preflight, setup := -1, -1
-	for i, step := range steps {
-		switch step.DisplayName {
-		case "Check AFD backend private key access":
-			preflight = i
-		case "Set up E2E environment":
-			setup = i
-		}
-	}
-	if preflight < 0 || setup <= preflight {
-		t.Fatal("certificate verification must precede environment setup")
-	}
-	check := steps[preflight]
-	if check.Condition != "and(succeeded(), eq(variables['ENABLE_AZURE_FRONT_DOOR'], 'true'))" {
-		t.Fatal("certificate access must be gated to successful AFD jobs only")
-	}
-	if check.Task != "AzureCLI@2" || check.Inputs.AzureSubscription != "${{ parameters.serviceConnection }}" ||
-		check.Inputs.AzureSubscription != steps[setup].Inputs.AzureSubscription || steps[setup].Condition != "" {
-		t.Fatal("preflight and setup must use the existing connection and fail-closed step ordering")
-	}
 }
 
 func TestAFDCertificatePreflightStreamsExactVersionAndRejectsFailures(t *testing.T) {

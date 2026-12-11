@@ -12,7 +12,6 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,26 +29,18 @@ func TestGatewayChartOriginTLS(t *testing.T) {
 		t.Fatal("enabled origin TLS flag is missing")
 	}
 	var policies []rbacv1.PolicyRule
-	foundCRDRead := false
 	for _, rule := range got.clusterRole.Rules {
 		if slices.Contains(rule.Resources, "backendtlspolicies") || slices.Contains(rule.Resources, "backendtlspolicies/status") {
 			policies = append(policies, rule)
 		}
 		if slices.Contains(rule.Resources, "customresourcedefinitions") {
-			foundCRDRead = true
-			if !reflect.DeepEqual(rule.Verbs, []string{verbGet}) || !reflect.DeepEqual(rule.ResourceNames,
-				[]string{"backendtlspolicies.gateway.networking.k8s.io"}) {
-				t.Fatalf("startup CRD read is not scoped: %#v", rule)
-			}
+			t.Fatalf("origin TLS does not need CRD-definition permissions: %#v", rule)
 		}
 		for _, resource := range rule.Resources {
 			if strings.Contains(resource, "secret") {
 				t.Fatalf("origin TLS granted Secret permissions: %#v", rule)
 			}
 		}
-	}
-	if !foundCRDRead {
-		t.Fatal("origin TLS startup cannot read required CRDs")
 	}
 	assertRules(t, policies, map[string][]string{
 		"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},

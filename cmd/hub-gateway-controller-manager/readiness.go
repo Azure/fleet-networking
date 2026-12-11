@@ -33,6 +33,7 @@ func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager, origin
 		&corev1.Namespace{},
 	}
 	if originTLS {
+		// Require the v1 policy informer to initialize and sync, like other Gateway APIs.
 		objects = append(objects, &gatewayv1.BackendTLSPolicy{})
 	}
 	informers := make([]cache.Informer, 0, len(objects))

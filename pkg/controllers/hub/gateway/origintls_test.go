@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +29,8 @@ import (
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/origintls"
+	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
+	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 )
 
 const renewedTLSHostname = "renewed.example.com"
@@ -85,6 +88,201 @@ func hubTLSBackendPolicy(namespace, name string) *gatewayv1.BackendTLSPolicy {
 				Group: gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group), Kind: "ServiceImport", Name: gatewayv1.ObjectName(name)}}},
 			Validation: gatewayv1.BackendTLSPolicyValidation{Hostname: "origin.example.com", WellKnownCACertificates: ptr.To(gatewayv1.WellKnownCACertificatesSystem)},
 		}}
+}
+
+func TestListenerCountConsistentAcrossStatusAndAttachments(t *testing.T) {
+	_, gateway, route, _, _ := tlsControllerFixture(t, 1)
+	https := gateway.Spec.Listeners[0]
+	secondHTTPS := https
+	secondHTTPS.Name = otherName
+	http := gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}
+	secondHTTP := http
+	secondHTTP.Name, secondHTTP.Hostname = otherName, ptr.To(gatewayv1.Hostname("other.example.com"))
+	for _, tt := range []struct {
+		name      string
+		listeners []gatewayv1.Listener
+	}{
+		{name: "no listeners"},
+		{name: "single HTTP", listeners: []gatewayv1.Listener{http}},
+		{name: "single HTTPS", listeners: []gatewayv1.Listener{https}},
+		{name: "HTTP with distinct hostnames", listeners: []gatewayv1.Listener{http, secondHTTP}},
+		{name: "multiple HTTPS", listeners: []gatewayv1.Listener{https, secondHTTPS}},
+		{name: "mixed protocols", listeners: []gatewayv1.Listener{http, https}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			current := gateway.DeepCopy()
+			current.Spec.Listeners = tt.listeners
+			accepted := metav1.Condition{Status: metav1.ConditionTrue}
+			model := gatewaymodel.GlobalGateway{}
+			resolveListeners(current, &model, &accepted, true)
+			want := metav1.ConditionFalse
+			if len(tt.listeners) == 1 {
+				want = metav1.ConditionTrue
+			}
+			if accepted.Status != want {
+				t.Errorf("Gateway acceptance = %s, want %s", accepted.Status, want)
+			}
+			for _, listener := range current.Status.Listeners {
+				condition := meta.FindStatusCondition(listener.Conditions, string(gatewayv1.ListenerConditionAccepted))
+				if condition == nil || condition.Status != want {
+					t.Errorf("listener %s acceptance = %+v, want %s", listener.Name, condition, want)
+				}
+			}
+			attachments, err := gatewayresolver.ResolveAttachments(current, route, route.Spec.ParentRefs[0], nil, true)
+			if want == metav1.ConditionTrue {
+				if err != nil || len(attachments) != 1 {
+					t.Fatalf("single listener attachments = %+v, error = %v", attachments, err)
+				}
+				return
+			}
+			var attachmentErr *gatewayresolver.AttachmentError
+			reason := gatewayv1.RouteReasonNotAllowedByListeners
+			if len(tt.listeners) == 0 {
+				reason = gatewayv1.RouteReasonNoMatchingParent
+			}
+			if len(attachments) != 0 || !errors.As(err, &attachmentErr) || attachmentErr.Reason != reason {
+				t.Fatalf("invalid listener count attachments = %+v, error = %v, want %s", attachments, err, reason)
+			}
+		})
+	}
+}
+
+func TestListenerReferenceConditionsFollowValidationReason(t *testing.T) {
+	_, gateway, _, _, _ := tlsControllerFixture(t, 1)
+	for _, tt := range []struct {
+		name             string
+		change           func(*gatewayv1.Gateway)
+		disableTLS       bool
+		acceptedReason   gatewayv1.ListenerConditionReason
+		referencesStatus metav1.ConditionStatus
+		referencesReason gatewayv1.ListenerConditionReason
+	}{
+		{
+			name: "valid HTTP", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners = []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonAccepted, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name:           "valid default certificate HTTPS",
+			acceptedReason: gatewayv1.ListenerReasonAccepted, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name: "invalid HTTP port without references", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners = []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 81}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonUnsupportedProtocol, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name: "invalid HTTPS namespace selector without references", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: ptr.To(gatewayv1.NamespacesFromSelector)}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonInvalid, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name: "multiple listeners without references", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners = append(g.Spec.Listeners, gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80})
+			},
+			acceptedReason: gatewayv1.ListenerReasonInvalid, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name: "unsupported certificate reference", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners[0].TLS.CertificateRefs = []gatewayv1.SecretObjectReference{{Name: "certificate"}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonInvalidCertificateRef, referencesStatus: metav1.ConditionFalse, referencesReason: gatewayv1.ListenerReasonInvalidCertificateRef,
+		},
+		{
+			name: "missing HTTPS certificate configuration", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners[0].TLS = nil
+			},
+			acceptedReason: gatewayv1.ListenerReasonInvalidCertificateRef, referencesStatus: metav1.ConditionFalse, referencesReason: gatewayv1.ListenerReasonInvalidCertificateRef,
+		},
+		{
+			name: "unsupported route kind", change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Kinds: []gatewayv1.RouteGroupKind{{Kind: "TCPRoute"}}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonInvalidRouteKinds, referencesStatus: metav1.ConditionFalse, referencesReason: gatewayv1.ListenerReasonInvalidRouteKinds,
+		},
+		{
+			name: "disabled HTTPS without references", disableTLS: true,
+			acceptedReason: gatewayv1.ListenerReasonUnsupportedProtocol, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
+		},
+		{
+			name: "disabled HTTPS with unevaluated references", disableTLS: true, change: func(g *gatewayv1.Gateway) {
+				g.Spec.Listeners[0].TLS.CertificateRefs = []gatewayv1.SecretObjectReference{{Name: "certificate"}}
+			},
+			acceptedReason: gatewayv1.ListenerReasonUnsupportedProtocol, referencesStatus: metav1.ConditionUnknown, referencesReason: gatewayv1.ListenerReasonPending,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			current := gateway.DeepCopy()
+			if tt.change != nil {
+				tt.change(current)
+			}
+			accepted := metav1.Condition{Status: metav1.ConditionTrue}
+			model := gatewaymodel.GlobalGateway{}
+			resolveListeners(current, &model, &accepted, !tt.disableTLS)
+			listenerAccepted := meta.FindStatusCondition(current.Status.Listeners[0].Conditions, string(gatewayv1.ListenerConditionAccepted))
+			wantAccepted := metav1.ConditionFalse
+			if tt.acceptedReason == gatewayv1.ListenerReasonAccepted {
+				wantAccepted = metav1.ConditionTrue
+			}
+			if listenerAccepted == nil || listenerAccepted.Status != wantAccepted || listenerAccepted.Reason != string(tt.acceptedReason) ||
+				accepted.Status != wantAccepted {
+				t.Fatalf("incorrect listener/Gateway acceptance: listener=%+v gateway=%+v", listenerAccepted, accepted)
+			}
+			references := meta.FindStatusCondition(current.Status.Listeners[0].Conditions, string(gatewayv1.ListenerConditionResolvedRefs))
+			if references == nil || references.Status != tt.referencesStatus || references.Reason != string(tt.referencesReason) ||
+				references.ObservedGeneration != current.Generation {
+				t.Fatalf("reference condition=%+v, want %s/%s at generation %d",
+					references, tt.referencesStatus, tt.referencesReason, current.Generation)
+			}
+			if references.Status == metav1.ConditionFalse && references.Message != listenerAccepted.Message {
+				t.Fatalf("reference failure lost validation detail: references=%+v accepted=%+v", references, listenerAccepted)
+			}
+		})
+	}
+}
+
+func TestListenerDefaultCertificateReflectsIntent(t *testing.T) {
+	_, gateway, _, _, _ := tlsControllerFixture(t, 1)
+	for _, tt := range []struct {
+		name        string
+		change      func(*gatewayv1.Listener)
+		disableTLS  bool
+		certificate bool
+		accepted    bool
+	}{
+		{name: "valid HTTPS", certificate: true, accepted: true},
+		{name: "unrelated validation failure", certificate: true, change: func(l *gatewayv1.Listener) {
+			l.AllowedRoutes = &gatewayv1.AllowedRoutes{Kinds: []gatewayv1.RouteGroupKind{{Kind: "TCPRoute"}}}
+		}},
+		{name: "HTTPS disabled", certificate: true, disableTLS: true},
+		{name: "missing option", change: func(l *gatewayv1.Listener) { l.TLS.Options = nil }},
+		{name: "false option", change: func(l *gatewayv1.Listener) {
+			l.TLS.Options[gatewayv1.AnnotationKey(origintls.DefaultCertificateOption)] = "false"
+		}},
+		{name: "nil TLS", change: func(l *gatewayv1.Listener) { l.TLS = nil }},
+		{name: "HTTP with default certificate option", change: func(l *gatewayv1.Listener) {
+			l.Protocol, l.Port = gatewayv1.HTTPProtocolType, 80
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			current := gateway.DeepCopy()
+			if tt.change != nil {
+				tt.change(&current.Spec.Listeners[0])
+			}
+			accepted := metav1.Condition{Status: metav1.ConditionTrue}
+			model := gatewaymodel.GlobalGateway{}
+			resolveListeners(current, &model, &accepted, !tt.disableTLS)
+			if len(model.Listeners) != 1 || model.Listeners[0].DefaultCertificate != tt.certificate {
+				t.Errorf("certificate intent=%+v, want %t", model.Listeners, tt.certificate)
+			}
+			if (accepted.Status == metav1.ConditionTrue) != tt.accepted {
+				t.Fatalf("certificate intent changed the validation gate: %+v", accepted)
+			}
+		})
+	}
 }
 
 type tlsStatusCountingClient struct {
@@ -383,9 +581,10 @@ func TestTLSControllerDiscoveryExclusionAndInvalidHubPolicy(t *testing.T) {
 }
 
 func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
-	for _, secure := range []bool{false, true} {
+	for _, mode := range []string{string(gatewayv1.HTTPProtocolType), string(gatewayv1.HTTPSProtocolType), "mixed"} {
+		secure := mode != string(gatewayv1.HTTPProtocolType)
 		for _, namespaceRead := range []bool{false, true} {
-			t.Run(fmt.Sprintf("https=%t/namespace=%t", secure, namespaceRead), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/namespace=%t", mode, namespaceRead), func(t *testing.T) {
 				ctx := context.Background()
 				var c client.Client
 				var gateway *gatewayv1.Gateway
@@ -403,6 +602,16 @@ func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertHTTPGatewayReadiness(t, c, gateway, true)
+				if mode == "mixed" {
+					if err := c.Get(ctx, request.NamespacedName, gateway); err != nil {
+						t.Fatal(err)
+					}
+					gateway.Spec.Listeners = append(gateway.Spec.Listeners, gatewayv1.Listener{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80})
+					gateway.Generation++
+					if err := c.Update(ctx, gateway); err != nil {
+						t.Fatal(err)
+					}
+				}
 				failure := errors.New("injected early inventory read failure")
 				r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -435,6 +644,37 @@ func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHTTPSProgrammedEventFollowsPersistedStatus(t *testing.T) {
+	for _, statusFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("statusFails=%t", statusFails), func(t *testing.T) {
+			c, gateway, _, r, _ := tlsControllerFixture(t, 1)
+			recorder := events.NewFakeRecorder(10)
+			r.Recorder = recorder
+			if statusFails {
+				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+						return errors.New("status publication denied")
+					},
+				})
+			}
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+			if _, err := r.Reconcile(context.Background(), request); (err != nil) != statusFails {
+				t.Fatalf("status error lost: %v", err)
+			}
+			if statusFails {
+				assertObservationEvent(t, recorder, "")
+				return
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, true)
+			assertObservationEvent(t, recorder, "Normal AFDHTTPSProgrammed")
+			if _, err := r.Reconcile(context.Background(), request); err != nil {
+				t.Fatal(err)
+			}
+			assertObservationEvent(t, recorder, "")
+		})
 	}
 }
 
@@ -770,6 +1010,7 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 		{name: "suspension denied", denied: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			logs := captureGatewayProgress(t)
 			ctx := context.Background()
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
@@ -777,6 +1018,8 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, true)
+			logs.Reset()
+			beforeSuspension := graphMetricSamples(t, testTLSSuspensionOperation, "")
 			changed, patches := false, 0
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -820,6 +1063,10 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 				t.Fatalf("revocation skipped isolation or ownership checks: changed=%t calls=%d withdrawals=%d/%d",
 					changed, provider.calls, provider.withdrawals, wantWithdrawals)
 			}
+			if got := strings.Count(logs.String(), "AFD TLS safety suspension progress"); got != wantWithdrawals {
+				t.Fatalf("safety suspension logging missed or duplicated an authorized attempt: got=%d want=%d\n%s", got, wantWithdrawals, logs)
+			}
+			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testTLSSuspensionOperation, ""), float64(wantWithdrawals))
 			if tt.conflict && patches != 2 {
 				t.Fatalf("status conflict did not exercise a retry: patches=%d", patches)
 			}

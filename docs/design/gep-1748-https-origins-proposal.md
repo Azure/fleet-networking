@@ -120,10 +120,14 @@ No member private key is copied to the hub or AFD.
 | Route forwarding | HTTPS only; never `MatchRequest` or HTTP fallback |
 | Origin port | Selected member HTTPS Service port |
 | Origin name/SNI | Precise shared policy hostname |
-| Origin HTTP Host | Same selected hostname, consistently configured |
+| Origin HTTP Host | Preserve incoming request Host; omit `originHostHeader` |
 | Certificate name check | Enabled |
 | Origin-group health probe | HTTPS with the supported probe path/method |
 | Connectivity | Exact owned Private Link/PLS binding and internal origin |
+
+The policy hostname supplies origin TLS/SNI and certificate identity, not an
+HTTP Host rewrite. Member applications must accept the forwarded request Host
+independently of the certificate name used for the origin TLS connection.
 
 The resolver reads current policies and complete inventory, including uncached
 reads for provider authorization. The normalized backend binds the target
@@ -166,17 +170,24 @@ enabled, provisioned graph. They do not prove Private Link approval, certificate
 readiness, edge convergence or actual delivery. These must be independently
 observed.
 
-Degraded readiness retains aggregate excluded member/backend binding counts,
+For both HTTP and HTTPS, degraded readiness retains aggregate excluded
+member/backend binding counts,
 with bounded per-backend member samples. Additional backend details may be
 omitted to keep Gateway and listener condition messages within schema limits.
+HTTP reports eligibility diagnostics without changing member selection; only
+HTTPS includes the additional verified-member-isolation qualifier. Missing HTTP
+exports may reflect aggregation delay and remain skippable; HTTPS still rejects
+incomplete inventory. Deliberately zero-weight members are not degradation.
 
 ## Installation, migration and operations
 
 The hub `enableOriginTLS` / `--enable-origin-tls` capability defaults on when
 AFD is enabled; AFD itself remains default-off. AFD-disabled startup has no TLS
-dependency. AFD-enabled startup reads the BackendTLSPolicy CRD and registers its
-watch unless TLS is explicitly disabled. Missing/unserved `v1` or forbidden
-startup reads fail explicitly. Set `enableOriginTLS=false` /
+dependency. AFD-enabled startup registers the typed BackendTLSPolicy `v1` indexes
+and informer unless TLS is explicitly disabled. As with other Gateway APIs,
+unavailable `v1` blocks normal setup or initial cache synchronization, and failed
+policy list/watch requests cannot satisfy cache readiness. No CRD-definition
+read permission is required. Set `enableOriginTLS=false` /
 `--enable-origin-tls=false` for HTTP-only testing without the standard policy
 dependency. Existing HTTP listeners are not converted into HTTPS.
 

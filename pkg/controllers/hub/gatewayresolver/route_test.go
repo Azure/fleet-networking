@@ -140,6 +140,10 @@ func TestMemberNamespaceRemoval(t *testing.T) {
 			if err != nil || len(got.Origins) != 1 || got.Origins[0].Cluster != "east" {
 				t.Fatalf("departed member retained or healthy member lost: %+v, %v", got, err)
 			}
+			want := []gatewaymodel.ExcludedOrigin{{Cluster: "west", Reason: "MemberNamespaceUnavailable"}}
+			if !reflect.DeepEqual(got.ExcludedOrigins, want) {
+				t.Fatalf("missing member exclusion diagnostics: got=%+v want=%+v", got.ExcludedOrigins, want)
+			}
 		} else {
 			var unavailable *ResolutionError
 			if !errors.As(err, &unavailable) || unavailable.Reason != "BackendUnavailable" {
@@ -196,6 +200,28 @@ func TestResolveBackendNamespaceScope(t *testing.T) {
 				t.Fatalf("same-namespace backend did not resolve: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestDeletingMemberNamespaceExclusion(t *testing.T) {
+	f := newBackendFixture()
+	c := resolverClient(t, f.service, &f.exports[0], &f.exports[1])
+	ctx := context.Background()
+	var namespace corev1.Namespace
+	if err := c.Get(ctx, client.ObjectKey{Name: "fleet-member-west"}, &namespace); err != nil {
+		t.Fatal(err)
+	}
+	namespace.Finalizers = []string{"test.fleet.azure.com/retain"}
+	if err := c.Update(ctx, &namespace); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, &namespace); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveBackend(ctx, c, "store", f.ref)
+	want := []gatewaymodel.ExcludedOrigin{{Cluster: "west", Reason: "MemberNamespaceDeleting"}}
+	if err != nil || len(got.Origins) != 1 || got.Origins[0].Cluster != eastCluster || !reflect.DeepEqual(got.ExcludedOrigins, want) {
+		t.Fatalf("deleting member lost isolation/diagnostics: backend=%+v err=%v", got, err)
 	}
 }
 

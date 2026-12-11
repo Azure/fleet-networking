@@ -133,13 +133,13 @@ func TestGatewayCacheReadinessTracksSynchronization(t *testing.T) {
 }
 
 func TestGatewayCacheReadinessFailures(t *testing.T) {
-	for _, object := range requiredReadinessObjects() {
+	for _, object := range append(requiredReadinessObjects(), &gatewayv1.BackendTLSPolicy{}) {
 		t.Run(reflect.TypeOf(object).Elem().Name(), func(t *testing.T) {
 			mgr := newReadinessTestManager(t)
 			wantError := errors.New("informer initialization failed")
 			mgr.informers.failKind = reflect.TypeOf(object)
 			mgr.informers.initError = wantError
-			err := registerGatewayCacheReadiness(context.Background(), mgr, false)
+			err := registerGatewayCacheReadiness(context.Background(), mgr, true)
 			if !errors.Is(err, wantError) || !strings.Contains(err.Error(), reflect.TypeOf(object).Elem().Name()) {
 				t.Fatalf("setup error = %v, want contextual informer initialization error", err)
 			}
@@ -191,6 +191,10 @@ func TestGatewayCacheReadinessIncludesOriginTLSOnlyWhenEnabled(t *testing.T) {
 			if err := mgr.check(nil); err != nil {
 				t.Fatal(err)
 			}
+			policyInformer.stopped = true
+			if err := mgr.check(nil); (err != nil) != enabled {
+				t.Fatalf("readiness with stopped BackendTLSPolicy = %v, enabled = %v", err, enabled)
+			}
 		})
 	}
 }
@@ -207,9 +211,9 @@ func requiredReadinessObjects() []client.Object {
 	}
 }
 
-func newReadinessTestManager(t *testing.T) *readinessTestManager {
+func newReadinessTestManager(t *testing.T, policyVersions ...string) *readinessTestManager {
 	t.Helper()
-	return &readinessTestManager{Manager: newTestGatewayManager(t), informers: newReadinessTestCache()}
+	return &readinessTestManager{Manager: newTestGatewayManager(t, policyVersions...), informers: newReadinessTestCache()}
 }
 
 func newReadinessTestCache() *readinessTestCache {

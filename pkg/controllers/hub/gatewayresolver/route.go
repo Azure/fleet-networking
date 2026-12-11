@@ -50,10 +50,13 @@ func GatewayParentKey(namespace string, parent gatewayv1.ParentReference) (types
 	return types.NamespacedName{Namespace: string(ptr.Deref(parent.Namespace, gatewayv1.Namespace(namespace))), Name: string(parent.Name)}, true
 }
 
-// ValidateListener checks the supported listener subset and Gateway-wide TLS.
-func ValidateListener(listener gatewayv1.Listener, gatewayTLS *gatewayv1.GatewayTLSConfig, originTLS ...bool) error {
+// ValidateListener checks the supported listener subset and Gateway-wide limits.
+func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.GatewaySpec, originTLS ...bool) error {
+	if len(gatewaySpec.Listeners) != 1 {
+		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "AFD execution subset requires exactly one listener"}
+	}
 	// Gateway API 1.4 moved client validation to spec.tls; never silently drop it.
-	if gatewayTLS != nil {
+	if gatewaySpec.TLS != nil {
 		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "Gateway spec.tls client validation and backend client certificates are unsupported; use BackendTLSPolicy for origin TLS"}
 	}
 	secure := len(originTLS) != 0 && originTLS[0] && listener.Protocol == gatewayv1.HTTPSProtocolType
@@ -120,7 +123,7 @@ func ResolveAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, 
 			continue
 		}
 		selected = true
-		if err := ValidateListener(listener, gateway.Spec.TLS, originTLS...); err != nil {
+		if err := ValidateListener(listener, gateway.Spec, originTLS...); err != nil {
 			continue
 		}
 		from := gatewayv1.NamespacesFromSame
@@ -232,9 +235,7 @@ func resolveBackend(ctx context.Context, reader client.Reader, namespace string,
 		var memberNamespace corev1.Namespace
 		if err := reader.Get(ctx, types.NamespacedName{Name: fmt.Sprintf(hubconfig.HubNamespaceNameFormat, origin.Cluster)}, &memberNamespace); err != nil {
 			if apierrors.IsNotFound(err) {
-				if secure {
-					backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: origin.Cluster, Reason: "MemberNamespaceUnavailable"})
-				}
+				backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: origin.Cluster, Reason: "MemberNamespaceUnavailable"})
 				continue
 			}
 			return gatewaymodel.Backend{}, fmt.Errorf("get exporting member namespace: %w", err)
@@ -242,7 +243,7 @@ func resolveBackend(ctx context.Context, reader client.Reader, namespace string,
 		// Namespace withdrawal can precede export garbage collection/aggregation.
 		if memberNamespace.DeletionTimestamp == nil {
 			origins = append(origins, origin)
-		} else if secure {
+		} else {
 			backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: origin.Cluster, Reason: "MemberNamespaceDeleting"})
 		}
 	}

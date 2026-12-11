@@ -61,6 +61,7 @@ func BuildBackendRequests(model gatewaymodel.GlobalGateway) (BackendRequests, er
 				Name: origin.Name,
 				Parameters: armcdn.AFDOrigin{Properties: &armcdn.AFDOriginProperties{
 					// Omit OriginHostHeader to preserve incoming Host; ARM rejects an explicit empty string.
+					// For HTTPS, HostName supplies TLS/SNI identity, not an HTTP Host override.
 					HostName: ptr.To(origin.HostName),
 					Weight:   ptr.To(int32(origin.Weight)), Priority: ptr.To(origin.Priority),
 					EnabledState: ptr.To(armcdn.EnabledStateEnabled), EnforceCertificateNameCheck: ptr.To(origin.EnforceCertificateNameCheck),

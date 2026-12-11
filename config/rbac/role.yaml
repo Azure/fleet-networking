@@ -33,14 +33,6 @@ rules:
   - create
   - patch
 - apiGroups:
-  - apiextensions.k8s.io
-  resourceNames:
-  - backendtlspolicies.gateway.networking.k8s.io
-  resources:
-  - customresourcedefinitions
-  verbs:
-  - get
-- apiGroups:
   - cluster.kubernetes-fleet.io
   resources:
   - internalmemberclusters

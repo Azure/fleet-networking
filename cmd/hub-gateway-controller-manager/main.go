@@ -152,16 +152,12 @@ func run(options managerOptions, deps dependencies) error {
 	}
 
 	ctx := deps.signalHandler()
-	if options.enableAFD && options.enableOriginTLS {
-		if err := validateOriginTLSCRDs(ctx, mgr.GetAPIReader()); err != nil {
-			return fmt.Errorf("validate origin TLS prerequisites: %w", err)
-		}
-	}
 	if options.enableAFD {
 		if err := deps.setupControllers(ctx, mgr, providers, options.enableOriginTLS); err != nil {
 			return fmt.Errorf("register Gateway controllers: %w", err)
 		}
-		klog.InfoS("Gateway private HTTP reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous")
+		klog.InfoS("Gateway private HTTP reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous",
+			"originTLSEnabled", options.enableOriginTLS)
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

@@ -113,6 +113,8 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 // Current UID/generation, class controller, hub identity and finalizer still gate
 // suspension; uncertainty never authorizes provisioning or adopting resources.
 func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
+	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
+	// not just the supported single-listener shape.
 	if !r.EnableOriginTLS || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
 		return listener.Protocol == gatewayv1.HTTPSProtocolType
 	}) {
@@ -130,7 +132,10 @@ func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv
 		return nil, cause
 	}
 	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}
+	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
+	r.recordGraphOperation(current, graphSuspendUncertainTLS, time.Since(start), suspendErr)
+	logGatewayTLSSuspension(ctx, suspension, cause, suspendErr)
 	staging := &gatewayStaging{uid: current.UID, generation: current.Generation, invalid: true, suspension: &suspension, err: suspendErr}
 	return staging, errors.Join(cause, suspendErr)
 }

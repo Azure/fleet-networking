@@ -29,7 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
@@ -46,6 +48,56 @@ func captureGatewayProgress(t *testing.T) *bytes.Buffer {
 	logs := &bytes.Buffer{}
 	klog.SetLogger(textlogger.NewLogger(textlogger.NewConfig(textlogger.Verbosity(2), textlogger.Output(logs))))
 	return logs
+}
+
+func TestGatewayTLSPolicyReadFailureIsLogged(t *testing.T) {
+	logs := captureGatewayProgress(t)
+	c, gateway, _, r, _ := tlsControllerFixture(t, 1)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+	if _, err := r.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "AFD private HTTPS graph progress") {
+		t.Fatalf("HTTPS progress was reported as HTTP:\n%s", logs)
+	}
+	logs.Reset()
+	r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, target := object.(*fleetnetv1alpha1.ServiceImport); target {
+				return apierrors.NewForbidden(schema.GroupResource{Group: fleetnetv1alpha1.GroupVersion.Group, Resource: "serviceimports"},
+					key.Name, errors.New(privateErrorPayload))
+			}
+			return cl.Get(ctx, key, object, options...)
+		},
+	})
+	if _, err := r.Reconcile(context.Background(), request); err == nil {
+		t.Fatal("policy target read failure was hidden")
+	}
+	output := logs.String()
+	if !strings.Contains(output, `operation="reconcile_tls_policies"`) ||
+		!strings.Contains(output, `cause="authorization denied"`) || strings.Contains(output, privateErrorPayload) {
+		t.Fatalf("policy failure context missing or raw payload leaked:\n%s", output)
+	}
+}
+
+func TestGatewayListenerRejectionIsLoggedWithoutProvisioning(t *testing.T) {
+	logs := captureGatewayProgress(t)
+	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	gateway.Spec.Listeners[0].AllowedRoutes = &gatewayv1.AllowedRoutes{Kinds: []gatewayv1.RouteGroupKind{{Kind: "TCPRoute"}}}
+	if err := c.Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+		t.Fatal(err)
+	}
+	if provider.calls != 0 || provider.withdrawals != 0 {
+		t.Fatalf("invalid listener reached provisioning: calls=%d withdrawals=%d", provider.calls, provider.withdrawals)
+	}
+	output := logs.String()
+	if strings.Count(output, "Persisted Gateway status") != 1 ||
+		!strings.Contains(output, `accepted="False"`) || !strings.Contains(output, `acceptedReason="ListenersNotValid"`) {
+		t.Fatalf("persisted listener rejection missing from logs:\n%s", output)
+	}
 }
 
 func TestGatewayReconciliationProgressLogs(t *testing.T) {

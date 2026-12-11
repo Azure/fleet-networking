@@ -112,7 +112,8 @@ type Backend struct {
 	TLSHostname      string
 	TargetUID        string
 	TLSProvenance    string // Hub policy UID and generation bound to this snapshot.
-	ExcludedOrigins  []ExcludedOrigin
+	// Eligibility diagnostics for either protocol, not TLS authorization or Azure intent.
+	ExcludedOrigins []ExcludedOrigin
 }
 
 // ExcludedOrigin records a private-origin discovery or membership exclusion.
@@ -400,7 +401,7 @@ func validateBackend(backend Backend, backendKey, routeKey string) error {
 		if backend.TargetUID == "" || backend.TLSProvenance == "" {
 			return fmt.Errorf("HTTPS backend requires target UID and hub policy provenance")
 		}
-	} else if backend.TargetUID != "" || backend.TLSProvenance != "" || len(backend.ExcludedOrigins) != 0 {
+	} else if backend.TargetUID != "" || backend.TLSProvenance != "" {
 		return fmt.Errorf("HTTP backend cannot carry TLS authorization")
 	}
 	if backend.HealthProbe != probe || backend.OriginHostHeader != "" {

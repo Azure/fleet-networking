@@ -30,7 +30,10 @@ import (
 const tlsPolicyTargetNotFound = "TargetNotFound"
 
 // reconcileTLSPolicies updates only this Gateway's status on operator-authored policies.
-func (r *Reconciler) reconcileTLSPolicies(ctx context.Context, gateway *gatewayv1.Gateway) error {
+func (r *Reconciler) reconcileTLSPolicies(ctx context.Context, gateway *gatewayv1.Gateway) (reconcileErr error) {
+	defer func() {
+		logGatewayOperationFailure(ctx, "reconcile_tls_policies", reconcileErr)
+	}()
 	if r.APIReader == nil {
 		return fmt.Errorf("hub TLS policy reconciliation requires an uncached API reader")
 	}
@@ -196,9 +199,8 @@ func (r *Reconciler) tlsPolicyAttached(ctx context.Context, gateway *gatewayv1.G
 		if !recognized || key != client.ObjectKeyFromObject(gateway) {
 			continue
 		}
-		if gateway.DeletionTimestamp != nil || len(gateway.Spec.Listeners) != 1 ||
-			gateway.Spec.Listeners[0].Protocol != gatewayv1.HTTPSProtocolType ||
-			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], gateway.Spec.TLS, true) != nil ||
+		if gateway.DeletionTimestamp != nil || !isHTTPSGateway(gateway) ||
+			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], gateway.Spec, true) != nil ||
 			len(gateway.Spec.Addresses) != 0 || gateway.Spec.Infrastructure != nil {
 			continue
 		}

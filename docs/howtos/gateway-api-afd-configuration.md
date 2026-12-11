@@ -523,6 +523,14 @@ connections and test application delivery:
 - No public AFD origin was created for the ServiceImport.
 - Gateway `status.addresses` contains the AFD endpoint hostname.
 
+For HTTP and HTTPS, `Programmed=True` can describe a reduced-capacity graph:
+eligible private members continue serving while other expected members are
+excluded. Gateway/listener messages retain total excluded backend/member bindings
+and bounded member/reason samples; additional details may be omitted to fit the
+condition-message limit. HTTP diagnostics describe eligibility, not application
+health or the additional HTTPS isolation guarantee. Deliberately zero-weight
+members do not count as degraded capacity.
+
 Do not wait for AFD origin approval or `deploymentStatus=Succeeded` as a substitute
 for traffic/probe evidence. Probe the configured protocol with fresh request
 identifiers, verify expected member responses and Host preservation, and inspect
@@ -657,7 +665,8 @@ or authorize ingress without a Gateway/HTTPRoute.
      -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.0/standard-install.yaml
    ```
 
-   The hub requires BackendTLSPolicy `v1` and permission to read that CRD.
+   The hub requires BackendTLSPolicy `v1` with policy read/watch and status-update
+   permissions, not CRD-definition read access.
    Gateway API 1.4.0's standard bundle includes this stable policy. Existing
    experimental policies need a coordinated storage-version migration before
    replacing their CRD; follow the
@@ -756,10 +765,15 @@ ancestry, not shared consumers' entries or the operator's policy.
 ### Verification and failure behavior
 
 Inspect hub policy ancestor conditions, HTTPRoute/Gateway conditions, membership
-and exact AFD configuration. Require HTTPS-only forwarding and probes, the agreed
-origin hostname/SNI and Host header, certificate name checking enabled, selected
-HTTPS port, and exact private bindings. No key belongs in hub policy, MCS fields,
-AFD manifests, logs or diagnostic bundles.
+and exact AFD configuration. Require HTTPS-only forwarding and probes, the policy
+hostname for origin TLS/SNI, preserved incoming HTTP Host, certificate name
+checking enabled, selected HTTPS port, and exact private bindings. No key belongs
+in hub policy, MCS fields, AFD manifests, logs or diagnostic bundles.
+
+For forwarded application requests, Fleet omits `originHostHeader` for HTTPS as
+for HTTP to preserve incoming Host. The policy hostname controls TLS identity,
+not HTTP Host rewriting. Configure member applications to accept the forwarded
+Host independently of their origin certificate name.
 
 `Accepted` describes policy configuration, and `Programmed=True` describes the
 enabled matching graph; neither proves application certificate health or traffic.

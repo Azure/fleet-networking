@@ -33,16 +33,17 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		return false, nil
 	}
 	if model == nil || !reflect.DeepEqual(*model, staging.model) {
-		// Revoked HTTPS intent must reach guarded suspension, not look like an unrelated result.
+		// HTTP discards stale results and reconciles again; programmed HTTPS must also
+		// request guarded suspension because the mismatch may reflect TLS revocation.
 		if r.EnableOriginTLS && staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
-			len(staging.model.Listeners) == 1 && staging.model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
+			isHTTPSModel(staging.model) {
 			return false, errProvisioningIntentChanged
 		}
 		return false, nil
 	}
 	result := staging.http
 	protocol := "HTTP"
-	if len(model.Listeners) == 1 && model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
+	if isHTTPSModel(*model) {
 		protocol = gatewaymodel.ProtocolHTTPS
 	}
 	message := fmt.Sprintf("AFD private %s graph: %s", protocol, result.State)
@@ -78,11 +79,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 			setHTTPPreviewStatus(gateway, false, "AFD ready evidence is no longer current: "+err.Error())
 			return false, err
 		}
-		readyMessage := "Observed complete enabled AFD Premium private HTTP configuration; Private Link approval, edge propagation and live application health are independent"
-		if len(model.Listeners) == 1 && model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
-			readyMessage = httpsReadyMessage(*model)
-		}
-		setHTTPPreviewStatus(gateway, true, readyMessage)
+		setHTTPPreviewStatus(gateway, true, httpReadyMessage(*model, protocol))
 		gateway.Status.Addresses = []gatewayv1.GatewayStatusAddress{{Type: ptr.To(gatewayv1.HostnameAddressType), Value: host}}
 		return true, nil
 	default:
@@ -102,10 +99,14 @@ func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *ga
 	return err
 }
 
-func httpsReadyMessage(model gatewaymodel.GlobalGateway) string {
+func httpReadyMessage(model gatewaymodel.GlobalGateway, protocol string) string {
 	// A byte budget also satisfies the Gateway API's 32,768-character limit.
 	const messageLimit = 32768
-	message := "Observed complete enabled AFD Premium private HTTPS configuration; certificate trust, edge propagation and live application health are independent"
+	dependency := "Private Link approval"
+	if protocol == gatewaymodel.ProtocolHTTPS {
+		dependency = "certificate trust"
+	}
+	message := fmt.Sprintf("Observed complete enabled AFD Premium private %s configuration; %s, edge propagation and live application health are independent", protocol, dependency)
 	seen := make(map[string]bool)
 	var degraded []gatewaymodel.Backend
 	excluded := 0
@@ -128,7 +129,11 @@ func httpsReadyMessage(model gatewaymodel.GlobalGateway) string {
 	if len(degraded) == 0 {
 		return message
 	}
-	message += fmt.Sprintf("; reduced capacity: %d degraded backends, %d excluded member bindings verified absent from owned origin inventory", len(degraded), excluded)
+	message += fmt.Sprintf("; reduced capacity: %d degraded backends, %d excluded member bindings", len(degraded), excluded)
+	if protocol == gatewaymodel.ProtocolHTTPS {
+		// HTTP diagnostics describe eligibility, not HTTPS's member-isolation guarantee.
+		message += " verified absent from owned origin inventory"
+	}
 	omittedFormat := "; %d additional degraded backends omitted"
 	omittedBudget := len(fmt.Sprintf(omittedFormat, len(degraded)))
 	for i, backend := range degraded {
@@ -193,7 +198,9 @@ func (r *Reconciler) suspendUnprogrammableGateway(ctx context.Context, gateway *
 		suspension: &frontdoor.EndpointSuspensionResult{}}
 	owner, err := r.unprogrammableOwner(ctx, gateway)
 	if err != nil {
-		// Failed withdrawal revalidation must not bypass HTTPS uncertainty handling.
+		// Initial resolution found unprogrammable intent. HTTPS fails closed if
+		// withdrawal revalidation fails rather than retaining potentially revoked
+		// authorization; the fallback independently rechecks ownership before suspension.
 		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
 		if suspended != nil {
 			return suspended, suspendErr

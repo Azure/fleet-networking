@@ -169,7 +169,6 @@ func TestGatewayChartEnabled(t *testing.T) {
 				"networking.fleet.azure.com/internalserviceexports":   {verbGet, verbList, verbWatch},
 				"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},
 				"gateway.networking.k8s.io/backendtlspolicies/status": {verbGet, verbUpdate, verbPatch},
-				"apiextensions.k8s.io/customresourcedefinitions":      {verbGet},
 				"/namespaces":          {verbGet, verbList, verbWatch},
 				"/events":              {verbCreate, verbPatch},
 				"events.k8s.io/events": {verbCreate, verbPatch},
@@ -436,11 +435,7 @@ func assertRules(t *testing.T, rules []rbacv1.PolicyRule, want map[string][]stri
 	t.Helper()
 	got := make(map[string][]string)
 	for _, rule := range rules {
-		scopedPolicyCRD := reflect.DeepEqual(rule.APIGroups, []string{"apiextensions.k8s.io"}) &&
-			reflect.DeepEqual(rule.Resources, []string{"customresourcedefinitions"}) &&
-			reflect.DeepEqual(rule.ResourceNames, []string{"backendtlspolicies.gateway.networking.k8s.io"}) &&
-			reflect.DeepEqual(rule.Verbs, []string{verbGet})
-		if len(rule.NonResourceURLs) != 0 || (len(rule.ResourceNames) != 0 && !scopedPolicyCRD) {
+		if len(rule.NonResourceURLs) != 0 || len(rule.ResourceNames) != 0 {
 			t.Fatal("unexpected nonresource or name-specific RBAC")
 		}
 		for _, group := range rule.APIGroups {

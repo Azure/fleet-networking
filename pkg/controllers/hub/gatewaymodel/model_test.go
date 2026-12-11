@@ -57,6 +57,37 @@ func TestNormalizeCreationTimeBeforeName(t *testing.T) {
 	}
 }
 
+func TestNormalizeHTTPExclusionsAreNotTLSAuthorization(t *testing.T) {
+	model := ruleModel()
+	excluded := []ExcludedOrigin{{Cluster: "west", Reason: "PrivateOriginUnavailable"}}
+	model.Routes[0].Rules[0].Backends[0].ExcludedOrigins = excluded
+	got, err := Normalize(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Routes[0].Rules[0].Backends[0], model.Routes[0].Rules[0].Backends[0]) {
+		t.Fatal("HTTP diagnostics changed the selected backend")
+	}
+	got.Routes[0].Rules[0].Backends[0].ExcludedOrigins[0].Reason = "changed"
+	if excluded[0].Reason != "PrivateOriginUnavailable" {
+		t.Fatal("normalized exclusion diagnostics alias the input")
+	}
+	for _, field := range []string{"target", "provenance"} {
+		t.Run(field, func(t *testing.T) {
+			backend := &model.Routes[0].Rules[0].Backends[0]
+			backend.TargetUID, backend.TLSProvenance = "", ""
+			if field == "target" {
+				backend.TargetUID = "unauthorized-target"
+			} else {
+				backend.TLSProvenance = "unauthorized-policy"
+			}
+			if _, err := Normalize(model); err == nil || !strings.Contains(err.Error(), "HTTP backend cannot carry TLS authorization") {
+				t.Fatalf("HTTP diagnostics permitted TLS authorization: %v", err)
+			}
+		})
+	}
+}
+
 func TestNormalize_RejectsInvalidModels(t *testing.T) {
 	tests := []struct {
 		name    string

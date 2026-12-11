@@ -234,14 +234,15 @@ Upgrade in this order:
    Fleet ServiceImport, with one shared precise hostname and `System` trust.
    See the [customer workflow](../../docs/howtos/gateway-api-afd-configuration.md#proposed-https-origins).
 
-The enabled hub checks the BackendTLSPolicy CRD through its uncached API reader
-before registering controllers. Missing/unserved `v1` or forbidden CRD
-reads fail startup. No TLS-specific InternalServiceExport schema is required.
-Neither manager fetches or installs CRDs dynamically.
+The enabled hub registers the typed BackendTLSPolicy `v1` indexes and informer,
+like the other Gateway APIs. An unavailable `v1` API blocks normal setup or
+initial cache synchronization; policy list/watch failures cannot satisfy cache
+readiness. No CRD-definition read permission or TLS-specific InternalServiceExport
+schema is required. Neither manager installs or migrates CRDs dynamically.
 
 TLS conditionally adds BackendTLSPolicy `get/list/watch` and status
-`get/update/patch`. The chart grants only name-scoped CRD `get` for that startup
-check. The controller does not create, adopt, edit or delete operator policy
+`get/update/patch`, without CRD-definition permissions.
+The controller does not create, adopt, edit or delete operator policy
 specs. It adds no Secret API or Azure Key Vault permissions.
 Certificate/identity provisioning and any required external permissions remain
 platform responsibilities.
@@ -267,8 +268,8 @@ helm upgrade hub-gateway ./charts/hub-gateway-controller-manager \
 
 The binary equivalent is `--enable-afd=true --enable-origin-tls=false`, alongside
 the existing cloud-config and resource-group arguments. Explicit opt-out removes
-the BackendTLSPolicy startup check, watch and chart policy/CRD-read RBAC; HTTPS
-listeners are rejected, not downgraded to HTTP.
+the BackendTLSPolicy informer/watch, its readiness requirement and chart policy
+RBAC; HTTPS listeners are rejected, not downgraded to HTTP.
 
 **Disabling the capability is not a withdrawal operation.** Before disabling it
 on a controller with active HTTPS resources, remove HTTPS routing while TLS is

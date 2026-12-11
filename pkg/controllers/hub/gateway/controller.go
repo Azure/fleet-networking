@@ -79,7 +79,6 @@ type ProfileCleaner interface {
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,resourceNames=backendtlspolicies.gateway.networking.k8s.io,verbs=get
 
 // Reconcile refreshes generation-aware Gateway and listener status.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (result ctrl.Result, reconcileErr error) {
@@ -196,15 +195,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 func (r *Reconciler) resolve(ctx context.Context, gateway *gatewayv1.Gateway, class *gatewayv1.GatewayClass) (*gatewaymodel.GlobalGateway, error) {
 	reader := client.Reader(r.Client)
 	if r.EnableOriginTLS {
+		// Bypass informer lag when resolving TLS authorization and origin eligibility.
 		reader = r.APIReader
 	}
 	return resolveGateway(ctx, reader, gateway, class, !r.EnableOriginTLS, r.EnableOriginTLS)
 }
 
 func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv1.Gateway,
-	class *gatewayv1.GatewayClass, indexed bool, originTLS ...bool) (*gatewaymodel.GlobalGateway, error) {
-	enabled := len(originTLS) != 0 && originTLS[0]
-	secure := enabled && len(gateway.Spec.Listeners) == 1 && gateway.Spec.Listeners[0].Protocol == gatewayv1.HTTPSProtocolType
+	class *gatewayv1.GatewayClass, indexed bool, originTLS bool) (*gatewaymodel.GlobalGateway, error) {
+	secure := originTLS && isHTTPSGateway(gateway)
 	var candidate *gatewaymodel.GlobalGateway
 	accepted := gatewayAcceptance(gateway, class)
 	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
@@ -215,7 +214,7 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 	if configErr == nil {
 		model.WAFPolicyID = config.WAFPolicyID
 	}
-	resolveListeners(gateway, &model, &accepted, enabled)
+	resolveListeners(gateway, &model, &accepted, originTLS)
 	pending := "Awaiting observed AFD private HTTP graph convergence"
 	if accepted.Status == metav1.ConditionTrue {
 		var routes gatewayv1.HTTPRouteList
@@ -238,7 +237,7 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 			if err := reader.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
 				return nil, err
 			}
-			attachments, err := resolveRouteAttachments(gateway, route, namespace.Labels, enabled)
+			attachments, err := resolveRouteAttachments(gateway, route, namespace.Labels, originTLS)
 			if err != nil {
 				return nil, err
 			}
@@ -325,11 +324,11 @@ func referencesGateway(route *gatewayv1.HTTPRoute, gateway client.ObjectKey) boo
 }
 
 func resolveRouteAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute,
-	namespaceLabels map[string]string, originTLS ...bool) ([]gatewaymodel.RouteAttachment, error) {
+	namespaceLabels map[string]string, originTLS bool) ([]gatewaymodel.RouteAttachment, error) {
 	var attachments []gatewaymodel.RouteAttachment
 	seen := make(map[string]bool)
 	for _, parent := range route.Spec.ParentRefs {
-		resolved, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespaceLabels, originTLS...)
+		resolved, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespaceLabels, originTLS)
 		if err != nil {
 			var attachmentErr *gatewayresolver.AttachmentError
 			if !errors.As(err, &attachmentErr) {

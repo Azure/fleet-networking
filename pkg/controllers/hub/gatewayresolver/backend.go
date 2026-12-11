@@ -73,15 +73,14 @@ func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleet
 				return resolutionFailure("IncompleteInventory", true, "cluster %q is listed but its export is absent", cluster)
 			}
 			// Export deletion and ServiceImport aggregation are not atomic.
+			backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: "ExportUnavailable"})
 			continue
 		}
 		origin, err := resolveExportOrigin(namespace, service, export)
 		if err != nil {
 			var unavailable *ResolutionError
 			if errors.As(err, &unavailable) && unavailable.Reason == "PrivateOriginUnavailable" {
-				if secure {
-					backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: unavailable.Reason})
-				}
+				backend.ExcludedOrigins = append(backend.ExcludedOrigins, gatewaymodel.ExcludedOrigin{Cluster: cluster, Reason: unavailable.Reason})
 				// Discovery delay must not withdraw other ready private members.
 				continue
 			}

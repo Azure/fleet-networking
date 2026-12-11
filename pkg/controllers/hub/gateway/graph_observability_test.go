@@ -29,16 +29,17 @@ import (
 )
 
 const (
-	graphCounterName       = "fleet_networking_gateway_afd_graph_operation_calls_total"
-	graphDurationName      = "fleet_networking_gateway_afd_graph_operation_duration_seconds"
-	testStageOperation     = "stage_disabled_graph"
-	testEmptyOperation     = "suspend_empty"
-	testDeniedOperation    = "suspend_denied"
-	testReconcileOperation = "reconcile_http"
-	testInvalidOperation   = "suspend_invalid"
-	graphOwnershipEvent    = "Warning AFDGraphOperationOwnershipConflict"
-	graphStagingEvent      = "Warning AFDDisabledGraphStagingFailed"
-	graphSuspensionEvent   = "Warning AFDEndpointSuspensionFailed"
+	graphCounterName           = "fleet_networking_gateway_afd_graph_operation_calls_total"
+	graphDurationName          = "fleet_networking_gateway_afd_graph_operation_duration_seconds"
+	testStageOperation         = "stage_disabled_graph"
+	testEmptyOperation         = "suspend_empty"
+	testDeniedOperation        = "suspend_denied"
+	testReconcileOperation     = "reconcile_http"
+	testInvalidOperation       = "suspend_invalid"
+	testTLSSuspensionOperation = "suspend_uncertain_tls"
+	graphOwnershipEvent        = "Warning AFDGraphOperationOwnershipConflict"
+	graphStagingEvent          = "Warning AFDDisabledGraphStagingFailed"
+	graphSuspensionEvent       = "Warning AFDEndpointSuspensionFailed"
 )
 
 func TestGraphOperationTelemetryOutcomes(t *testing.T) {
@@ -263,7 +264,7 @@ func graphMetricSamples(t *testing.T, operation, outcome string) observationSamp
 			}
 			op, result := metric.Label[0].GetValue(), metric.Label[1].GetValue()
 			switch op {
-			case testStageOperation, testEmptyOperation, testDeniedOperation, testReconcileOperation, testInvalidOperation:
+			case testStageOperation, testEmptyOperation, testDeniedOperation, testReconcileOperation, testInvalidOperation, testTLSSuspensionOperation:
 			default:
 				t.Fatalf("unexpected operation label %q", op)
 			}
