@@ -779,14 +779,79 @@ Host independently of their origin certificate name.
 enabled matching graph; neither proves application certificate health or traffic.
 AFD verifies certificate chain/name on TLS handshakes. Wrong-name, untrusted,
 expired or incomplete chains must not be repaired by disabling validation.
-Probe health alone is not origin isolation: AFD can try all-unhealthy origins.
+
+### Fail-open and fail-closed behavior
+
+Here, **fail-open** means retaining an existing enabled AFD configuration while
+retrying an observation failure. It never means bypassing authorization,
+certificate validation or private connectivity. **Fail-closed** means requesting
+withdrawal of owned ingress when its configuration or authorization is invalid,
+or, for HTTPS, cannot be verified in the guarded paths below.
+
+> **Current HTTPS policy: "retry, while attempting to fail closed," not "retain
+> traffic while retrying transient failures."**
+
+Read failures remain distinct from detected intent changes, and diagnostics
+classify common causes such as timeouts and throttling. That distinction does
+**not** provide a transient-error exemption from suspension. One error reaching a
+guarded HTTPS path can trigger an attempt; there is no grace period or
+consecutive-failure threshold that preserves traffic first.
+
+The table assumes an existing owned endpoint and the named reconciliation phase.
+Every suspension attempt remains subject to fresh identity/ownership checks and
+the caller's context; errors before a guard is established need not trigger it.
+
+| Failure scenario | HTTP origins | HTTPS origins |
+|---|---|---|
+| Kubernetes routing/inventory resolution or preparation revalidation fails, including a transient timeout or throttling error | Return the error and retry; the read error alone does not authorize suspension. Existing configuration may continue serving. | Attempt guarded suspension and return the error for retry, even without confirmed invalid intent. |
+| ARM observation fails after provider request preflight, including a transient/read-only failure | Return the error and retry; do not suspend solely for the observation error. | Attempt guarded suspension and return the error for retry; retryability does not preserve traffic first. |
+| ARM graph write fails or times out | Return the error and retry; the error alone does not trigger an additional suspension. A timed-out write may already have applied. | Attempt guarded suspension and retry; a timeout is not proof that the graph write failed to apply. |
+| A current, same-generation Programmed result fails post-provider intent revalidation | Reject stale readiness and retry; no suspension solely for the read error. | Attempt guarded suspension outside status conflict retries; successful provider readback does not override failed intent revalidation. |
+| Only the Kubernetes status patch conflicts or fails, with otherwise successful intent evaluation | Retry conflicts, and return remaining errors for retry; status persistence alone does not trigger suspension. | Same. A status-write error alone is not the post-provider intent-verification failure described above. |
+| Hub BackendTLSPolicy is missing, invalid, competing or deleting | Not an HTTP backend authorization input. | Withdraw/suspend the affected HTTPS path; never replace it with HTTP. |
+| Gateway is confirmed unprogrammable, no effective routes remain, or AFD inventory shows unsafe configuration | Withdraw/suspend owned ingress after applicable revalidation. HTTP is not fail-open for known-invalid intent. | Withdraw/suspend owned ingress after applicable revalidation. |
+| AFD origin inventory observation returns pending | Wait/retry without suspending solely because inventory is pending. | Attempt suspension if the endpoint is enabled, because excluded-origin absence cannot be verified; already-disabled staging remains asynchronous. |
+| Provider graph budget expires while the caller's context remains active | Return the deadline error for retry; no additional suspension solely for the timeout. | Attempt suspension using a separate bounded provider budget, still limited by the caller's context. |
+| Fresh Gateway identity, cleanup ownership, profile ownership or endpoint identity cannot be verified | Do not issue an unauthorized suspension write; return the error. | Same. Fail-closed intent never permits guessing ownership; existing traffic may continue. |
+| Caller is canceled or its deadline expires before the suspension write | Stop further writes under that context and surface the error. | Same. The separate suspension budget cannot override caller cancellation/deadline. |
+| Required endpoint-disable write is denied or fails | Surface the withdrawal error and retry; existing traffic may continue. | Same. Attempted fail-closed enforcement is not successful enforcement. |
+| Disablement is pending, or ARM reports Disabled but edge propagation is incomplete | Do not claim immediate traffic cessation; verify negative traffic evidence. | Same. `SuspensionPending` and observed Disabled configuration are not instantaneous edge-enforcement proof. |
+| Backend certificate is expired, untrusted or has the wrong name | Not applicable to the HTTP origin hop. | AFD rejects the affected TLS handshake; Fleet readiness is configuration evidence, not certificate-health proof. No HTTP fallback or disabled validation. |
+
+HTTPS deliberately prioritizes isolation over availability in these guarded
+paths. A timeout does not prove that previously valid authorization remains
+valid. There is no selectable last-known-good or bounded-staleness availability
+mode.
 
 Missing, invalid, competing or deleting hub policy withdraws/suspends the affected
 HTTPS path rather than falling back to HTTP. The shared policy applies to the
-logical backend, so deletion is **global**, not a per-member opt-out. Azure
-propagation and in-flight requests are asynchronous; require sustained negative
-traffic evidence, not an instantaneous-stop assumption. Enforcement failures
-remain explicit errors/retries, not a claim that delivery stopped.
+logical backend, so deletion is **global**, not a per-member opt-out. Suspension
+disables the whole owned endpoint and can interrupt otherwise valid peer routes.
+Serving remaining eligible private members at reduced capacity is different:
+HTTPS readiness requires excluded origins to be verified absent from the owned
+origin inventory.
+
+**Guarded suspension is not an unconditional or instantaneous traffic-stop
+guarantee.** Controller-side checks require current Gateway identity/generation,
+hub identity, controller class and cleanup ownership. The provider independently
+verifies profile ownership and endpoint identity before a disable-only write.
+Unknown ownership never authorizes mutation. Some errors occur before the
+suspension guard is established; failed ownership reads, caller cancellation or
+failed ARM writes can also prevent suspension, leaving existing traffic running.
+Suspension has its own bounded provider budget but still honors the caller's
+cancellation/deadline. Enforcement failures remain explicit errors/retries.
+
+`SuspensionPending` is not proof that disablement completed; `Suspended` means
+Disabled configuration was observed in ARM, not that every edge stopped serving.
+Azure propagation and in-flight requests are asynchronous; require sustained
+negative traffic evidence, not an instantaneous-stop assumption. Subsequent
+reconciles can reactivate ingress only through the normal verified graph
+activation path.
+
+AFD's health-based behavior is separate: when all origins are unhealthy, AFD can
+try those unhealthy origins. This does not disable TLS certificate checks.
+Probe failure is therefore not a substitute for withdrawing an unauthorized
+origin or verifying its absence.
 
 ### Useful private preflight, not AFD proof
 
@@ -827,7 +892,28 @@ finalizers and negative traffic evidence, then retire unused operator policies
 and member workloads/keys separately. Shared identities, DNS, certificates and
 unrelated Azure assets are outside Fleet cleanup.
 
-### Disable TLS for testing
+### Origin TLS capability flag
+
+The hub setting is named `enableOriginTLS` in Helm, `--enable-origin-tls` in the
+binary, and `EnableOriginTLS` in the Go reconciler configuration. Both the Helm
+value and binary flag default to **`true`**. The capability takes effect only
+when AFD is enabled; `afd.enabled` / `--enable-afd` separately default to `false`.
+
+The explicit opt-out keeps HTTP-only test hubs independent of the
+BackendTLSPolicy API, while normal AFD-enabled installations enable TLS support
+by default. It allows HTTP provisioning, lifecycle and regression testing without
+installing the policy CRD or satisfying its informer readiness. With TLS enabled,
+the hub requires BackendTLSPolicy `v1` even if every current listener is HTTP.
+The flag enables support; it does not convert an HTTP listener into HTTPS.
+
+Setting it to `false` omits TLS policy indexes, watches and their cache-readiness
+dependency; the Helm chart also omits policy-specific RBAC. HTTP/80 remains
+supported, and HTTPS listeners are rejected rather than downgraded. This is a
+hub-only startup setting, not a per-policy availability control or a switch to
+disable certificate verification. Members need no corresponding TLS flag.
+Opting out does not uninstall the CRD or delete operator policies.
+
+#### Disable TLS for testing
 
 TLS can be explicitly disabled for an HTTP-only test deployment with the chart
 value `enableOriginTLS=false` or binary flag `--enable-origin-tls=false`.
@@ -847,10 +933,28 @@ installation command. **First withdraw active HTTPS routing and observe owned
 cleanup while TLS is still enabled**; turning the flag off does not itself
 disable an already provisioned AFD endpoint.
 
-To select local HTTP-only E2E tests, set both `ENABLE_ORIGIN_TLS=false` and
-`ENABLE_AFD_PRIVATE_HTTPS_PROOF=false`. AFD CI requires HTTPS and has no TLS
-opt-out parameter. To test HTTP while leaving controller TLS support on,
-set only `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` in a standalone E2E run.
+#### Test coverage and test selection
+
+For standalone/local E2E runs with `ENABLE_AZURE_FRONT_DOOR=true`, controller
+capability and HTTPS proof selection are separate:
+
+| Test mode | `ENABLE_ORIGIN_TLS` | `ENABLE_AFD_PRIVATE_HTTPS_PROOF` | What it exercises |
+|---|---|---|---|
+| HTTP-only hub | `false` | `false` | HTTP provisioning and lifecycle without a policy API dependency or HTTPS proof fixtures. |
+| HTTP with TLS capability installed | `true` | `false` | HTTP compatibility while retaining the policy API, indexes, watches and readiness requirements. |
+| HTTPS proof | `true` | `true` | HTTPS policy enforcement, origin TLS/SNI, forwarding/probes and isolation, with the required certificate fixtures and authorized live Azure environment. |
+
+Local AFD runs default both selections to `true`; requesting HTTPS proof with
+TLS capability disabled is rejected. The shell installer maps `ENABLE_ORIGIN_TLS`
+to the Helm value; changing proof selection alone does not disable controller
+TLS support. Existing manager-setup and Helm tests cover the HTTP-only API/RBAC
+opt-out; listener tests cover rejection of HTTPS while disabled.
+
+AFD CI requires HTTPS, sets both selections to `true`, and has no TLS opt-out
+parameter. The flag is not an escape hatch for making HTTPS CI pass without
+testing HTTPS. Offline tests do not establish Azure certificate trust,
+permissions or live delivery.
+
 Restore the capability with `enableOriginTLS=true` / `--enable-origin-tls=true`
 after ensuring the hub policy CRD is installed.
 

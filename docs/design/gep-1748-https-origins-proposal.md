@@ -165,6 +165,11 @@ An owned-but-unready profile also requires checking endpoint isolation, and a
 busy stale-origin operation cannot stand in for origin removal. Fresh provisioning
 without an endpoint remains asynchronous.
 
+The customer howto separately documents
+[fail-open versus fail-closed behavior and enforcement limits](../howtos/gateway-api-afd-configuration.md#fail-open-and-fail-closed-behavior)
+and the
+[origin TLS capability flag's defaults, purpose and test modes](../howtos/gateway-api-afd-configuration.md#origin-tls-capability-flag).
+
 Gateway `Programmed=True` and endpoint publication describe the matching,
 enabled, provisioned graph. They do not prove Private Link approval, certificate
 readiness, edge convergence or actual delivery. These must be independently
