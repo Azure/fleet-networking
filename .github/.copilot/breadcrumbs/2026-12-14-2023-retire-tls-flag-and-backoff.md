@@ -16,6 +16,8 @@
 
 User approval: "go ahead and add brief, clarifying comments wherever applicable"
 and clarification: "\" Retire enableOriginTLS\" so this should remove all the if-blocks".
+Further clarification: "in the transient case, the retries should really be forever".
+Retry caps apply only to intervals; there is no attempt limit or outage deadline.
 
 ## Approved plan and success criteria
 
@@ -26,12 +28,12 @@ and clarification: "\" Retire enableOriginTLS\" so this should remove all the if
 3. [x] Update affected operator/design/testing documentation and validate the
    affected Go/envtest, script and Helm suites, analysis, lint and Markdown links.
 4. [x] Commit flag retirement separately.
-5. [ ] Add retry scheduling regressions for immediate enforcement, short
+5. [x] Add retry scheduling regressions for immediate enforcement, short
    unconfirmed-enforcement retries, capped isolated recovery retries, success
    reset and prompt watch-triggered work.
-6. [ ] Implement phase-aware scheduling without hiding errors or weakening
+6. [x] Implement phase-aware scheduling without hiding errors or weakening
    ownership/cancellation guards; update documentation and focused logs.
-7. [ ] Run affected checks, inspect the final diff and create the second commit.
+7. [x] Run affected checks, inspect the final diff and create the second commit.
 
 ## Baseline and decisions
 
@@ -50,6 +52,8 @@ and clarification: "\" Retire enableOriginTLS\" so this should remove all the if
 ## Implementation and validation
 
 ### Commit 1: unconditional HTTP/HTTPS support
+
+Committed as `6b1b89a`, independently of the retry changes.
 
 - Removed binary/manager/reconciler options and all capability-conditioned
   resolution, cleanup, indexing, watches, readiness and RBAC. AFD itself remains
@@ -84,8 +88,52 @@ and clarification: "\" Retire enableOriginTLS\" so this should remove all the if
   The first link run found the removed howto anchor; prerequisite guidance and
   the last obsolete compatibility-table row were corrected before rerunning.
 
-Retry scheduling remains pending for the second commit. No live Azure operations
-are approved or needed; offline checks do not establish end-to-end availability.
+### Commit 2: indefinite isolation-aware retries
+
+- Added a per-Gateway controller-runtime rate limiter. Reconcile still returns
+  original/joined errors; it does not disguise errors as successful timed requeues.
+  There is no attempt ceiling, outage deadline, terminal-error conversion or
+  sleeping worker. The existing per-attempt provider budgets are unchanged.
+- Unconfirmed isolation backs off from 5 seconds to 30 seconds; fresh observed
+  Disabled/Absent permits 5-second exponential recovery backoff capped at
+  30 minutes. Both phases continue indefinitely at their caps. Phase changes
+  and success reset the streak; controller restarts recreate in-memory counters.
+- Evidence comes only from the current attempt's controller suspension, provider
+  error-triggered suspension, or post-provider revalidation suspension.
+  Pending/failed disable and failed ownership/read checks cannot retain a long
+  recovery interval. Caller cancellation also prevents long-backoff selection.
+  ARM outages without fresh isolation evidence can remain at the short cap.
+- First guarded suspension, authorization, ownership checks and status-conflict
+  mutation boundaries remain unchanged. Normal non-error progress retains its
+  30-36 second polling. Verbose retry logs include phase evidence and interval.
+- Added `gateway/retry.go` and `gateway/retry_test.go`; updated controller
+  registration/reconcile and post-provider suspension evidence propagation.
+  Extended existing post-provider tests, customer howto and proposal.
+- Red: new retry regressions initially failed to compile because the limiter
+  and reconciliation integration did not exist. Green: focused race tests cover
+  immediate suspension, pending/failed/unknown states, Disabled/Absent recovery
+  from both controller and provider, lost fresh evidence, phase reset and success.
+  The cap regression schedules 100 recovery attempts, including many at the cap.
+- A real unmanaged controller with the default priority queue schedules a
+  30-minute error retry, processes a fresh watch event immediately, resets the
+  streak after success and shuts down on cancellation.
+- Passed:
+  `CGO_ENABLED=1 go test -race -count=1 ./pkg/controllers/hub/gateway -run "TestGatewayRetriesRequireFreshIsolation|TestGatewayIsolatedRetryCapAndReset|TestGatewayWatchInterruptsLongRecoveryBackoff|TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS"`.
+- Passed mocked provider contracts:
+  `CGO_ENABLED=1 go test -race -count=1 ./pkg/providers/azure/frontdoor -run "TLS|HTTPS|Suspend|HTTPPreview"`.
+- Passed final complete manager/Gateway race suites with cached Kubernetes
+  1.35.0 envtest assets:
+  `CGO_ENABLED=1 go test -race -count=1 ./cmd/hub-gateway-controller-manager ./pkg/controllers/hub/gateway`.
+- Passed:
+  `go vet ./cmd/hub-gateway-controller-manager ./pkg/controllers/hub/gateway`
+  and `hack/tools/bin/golangci-lint-v1.64.7 run ./cmd/hub-gateway-controller-manager/... ./pkg/controllers/hub/gateway/...`.
+- Formatted changed Go files with the configured goimports. Customer howto,
+  proposal and breadcrumb link checks passed using the command above;
+  final diff/whitespace checks passed.
+
+No live Azure operations were performed. Offline tests establish retry and SDK
+contracts, not Azure availability, edge propagation or live traffic enforcement.
+Neither new commit is pushed; pushing remains a separate user action.
 
 ## Related work
 

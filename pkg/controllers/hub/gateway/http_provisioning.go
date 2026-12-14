@@ -90,13 +90,13 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 }
 
 func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *gatewayv1.Gateway,
-	staging *gatewayStaging, cause error) error {
+	staging *gatewayStaging, cause error) (bool, error) {
 	if cause == nil || staging == nil || staging.err != nil || staging.http == nil ||
 		staging.http.State != frontdoor.HTTPPreviewProgrammed {
-		return cause
+		return false, cause
 	}
-	_, err := r.suspendUncertainTLS(ctx, gateway, cause)
-	return err
+	suspended, err := r.suspendUncertainTLS(ctx, gateway, cause)
+	return gatewayIsolationObserved(suspended), err
 }
 
 func httpReadyMessage(model gatewaymodel.GlobalGateway, protocol string) string {

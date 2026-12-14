@@ -799,6 +799,8 @@ consecutive-failure threshold that preserves traffic first.
 The table assumes an existing owned endpoint and the named reconciliation phase.
 Every suspension attempt remains subject to fresh identity/ownership checks and
 the caller's context; errors before a guard is established need not trigger it.
+All returned errors continue retrying indefinitely, using the
+[isolation-aware backoff](#indefinite-retries-and-fail-closed-backoff) below.
 
 | Failure scenario | HTTP origins | HTTPS origins |
 |---|---|---|
@@ -852,6 +854,41 @@ try those unhealthy origins. This does not disable TLS certificate checks.
 Probe failure is therefore not a substitute for withdrawing an unauthorized
 origin or verifying its absence.
 
+#### Indefinite retries and fail-closed backoff
+
+**Transient failures retry forever while the controller is running: there is no
+attempt limit or total outage deadline.** Backoff caps limit only the interval
+between attempts, not how long recovery is attempted. Errors remain surfaced;
+the controller does not abandon the Gateway or switch to an insecure fallback.
+
+| Retry phase | Scheduled error retry |
+|---|---|
+| Initial guarded suspension | Attempt in the failing reconciliation, before waiting for a retry; fresh ownership checks still apply. |
+| Isolation unconfirmed: disable pending/failed, ownership or inventory cannot be checked, or no fresh Disabled/Absent observation | Exponential delays of 5, 10, 20, then 30 seconds; continue every 30 seconds indefinitely. |
+| Recovery after this attempt observes the owned endpoint Disabled or its roots absent | Exponential delays starting at 5 seconds and capped at 30 minutes; continue every 30 minutes indefinitely once capped. |
+| Non-error asynchronous provisioning or suspension progress | Existing 30-second polling with up to 20% jitter; not an error-backoff streak. |
+
+Long recovery backoff requires fresh isolation evidence from each failed attempt,
+including the provider's error-triggered safety suspension or post-provider
+intent-revalidation suspension. `SuspensionPending` is insufficient. If a later
+attempt cannot verify isolation, it resets to the short retry schedule.
+Consequently, a long ARM outage that prevents confirming disablement can remain
+on the 30-second cap; it is not automatically moved to 30-minute retries.
+Observed Disabled/Absent is ARM configuration evidence, not instantaneous
+edge-traffic proof.
+
+Backoff is per Gateway and never holds a reconcile worker asleep. Gateway and
+dependency watch events can trigger reconciliation before a scheduled retry.
+Successful reconciliation resets the error streak, as does a controller restart;
+the next error starts at 5 seconds. Each attempt rechecks current intent and
+ownership before provisioning or suspension; earlier disabled evidence is not
+reused as authorization.
+
+The provider's 30-second graph and separate suspension budgets apply **per
+attempt**, not to the total outage. Caller cancellation still stops that
+attempt's writes, and controller shutdown stops its queue; neither authorizes
+traffic or changes the fail-closed policy.
+
 ### Useful private preflight, not AFD proof
 
 From an authorized private client, retain the origin name for SNI/name checks
@@ -885,7 +922,7 @@ rotation.
 
 Do not change a live HTTP route to HTTPS in place or remove policy as an HTTP
 rollback. Quiesce/withdraw the old path, observe owned cleanup, and prepare the
-replacement explicitly. Before disabling/downgrading the hub capability, remove
+replacement explicitly. Before disabling AFD reconciliation or downgrading the hub, remove
 HTTPS routing while the enabled controller can clean up. Wait for Gateway
 finalizers and negative traffic evidence, then retire unused operator policies
 and member workloads/keys separately. Shared identities, DNS, certificates and

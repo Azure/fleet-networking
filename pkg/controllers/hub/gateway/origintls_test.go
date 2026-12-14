@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -916,6 +917,7 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, true)
 			reads, patches := 0, 0
+			r.retryLimiter = newGatewayRetryLimiter()
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					var dependency bool
@@ -960,6 +962,16 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			if provider.withdrawals != wantWithdrawals || (tt.conflict && patches != 2) {
 				t.Fatalf("post-provider failure bypassed isolation or retried suspension: withdrawals=%d/%d patches=%d",
 					provider.withdrawals, wantWithdrawals, patches)
+			}
+			wantDelay := 30 * time.Second
+			if wantWithdrawals == 1 && provider.err == nil {
+				wantDelay = 40 * time.Second
+			}
+			for i := 0; i < 3; i++ {
+				r.retryLimiter.When(request)
+			}
+			if got := r.retryLimiter.When(request); got != wantDelay {
+				t.Fatalf("post-provider retry delay=%s, want %s", got, wantDelay)
 			}
 			// A denied status patch retains old readiness, but must not prevent suspension.
 			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)

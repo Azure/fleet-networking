@@ -22,6 +22,7 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -44,6 +45,7 @@ type Reconciler struct {
 	GraphStager     DisabledGraphStager
 	HTTPProvisioner HTTPPreviewProvisioner
 	Recorder        events.EventRecorder
+	retryLimiter    *gatewayRetryLimiter
 }
 
 // DisabledGraphStager stages/prunes disabled resources or suspends an owned endpoint.
@@ -82,9 +84,13 @@ type ProfileCleaner interface {
 // Reconcile refreshes generation-aware Gateway and listener status.
 func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (result ctrl.Result, reconcileErr error) {
 	start := time.Now()
+	retryIsolated := false
 	logger := klog.Background().WithValues("gateway", klog.KRef(request.Namespace, request.Name))
 	ctx = klog.NewContext(ctx, logger)
 	defer func() {
+		if r.retryLimiter != nil {
+			r.retryLimiter.observe(request, retryIsolated && ctx.Err() == nil, reconcileErr)
+		}
 		logGatewayReconciliation(ctx, time.Since(start), result.RequeueAfter, reconcileErr)
 	}()
 	var current gatewayv1.Gateway
@@ -170,7 +176,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 		return nil
 	})
 	// ARM safety mutations must not repeat with status conflicts or depend on a successful patch.
-	evaluationErr = r.suspendPostProvisioningTLS(ctx, &current, staging, evaluationErr)
+	postIsolated, evaluationErr := r.suspendPostProvisioningTLS(ctx, &current, staging, evaluationErr)
+	retryIsolated = postIsolated || gatewayIsolationObserved(staging)
 	logPersistedGatewayStatus(ctx, persistedGateway, err)
 	if err == nil && observedGateway != nil {
 		// Events follow persisted current status, never a failed/overridden retry candidate.
@@ -346,7 +353,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.GraphStager != nil {
 		return fmt.Errorf("disabled-only staging and full HTTP provisioning cannot both be configured")
 	}
-	builder := ctrl.NewControllerManagedBy(mgr).For(&gatewayv1.Gateway{}).
+	r.retryLimiter = newGatewayRetryLimiter()
+	// Keep returning errors: RequeueAfter is ignored by controller-runtime on error.
+	builder := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controller.Options{RateLimiter: r.retryLimiter}).
+		For(&gatewayv1.Gateway{}).
 		Watches(&gatewayv1.GatewayClass{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForClass)).
 		Watches(&gatewayv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForRoute)).
 		Watches(&fleetnetv1alpha1.ServiceImport{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency)).

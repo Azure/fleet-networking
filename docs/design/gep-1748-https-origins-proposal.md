@@ -170,6 +170,15 @@ The customer howto separately documents
 and the
 [unconditional HTTP/HTTPS support and test selection](../howtos/gateway-api-afd-configuration.md#http-and-https-support-and-test-selection).
 
+Reconciliation errors retry indefinitely, with no attempt limit or overall
+outage timeout. The first guarded suspension remains immediate. Error backoff
+starts at 5 seconds and caps at 30 seconds while isolation is unconfirmed; only
+freshly observed Disabled/Absent evidence permits exponential recovery delays
+capped at 30 minutes. Losing that evidence resets short retries. Normal
+asynchronous progress retains 30-second polling with 20% jitter, watch events
+remain prompt, and successful reconciliation resets the error streak. See the
+[retry phase table and enforcement limits](../howtos/gateway-api-afd-configuration.md#indefinite-retries-and-fail-closed-backoff).
+
 Gateway `Programmed=True` and endpoint publication describe the matching,
 enabled, provisioned graph. They do not prove Private Link approval, certificate
 readiness, edge convergence or actual delivery. These must be independently
@@ -242,6 +251,7 @@ proposal; subscription, resource group and operation scope need explicit approva
 | Withdrawal and cleanup | No HTTP forwarding/redirect, sustained negative HTTPS evidence after hub-policy deletion, owned cleanup and unchanged baseline MCS membership |
 | Lifecycle and isolation | Existing source discovery, member removal, private-origin drift and ownership failures retain exact isolation or explicit withdrawal/error behavior |
 | Rotation/recovery | Same-name renewal, dual-name migration, policy recreation and controller restart tested without stale authority or unrelated deletion |
+| Outage retry scheduling | Immediate guarded suspension; short unconfirmed-isolation retries; isolated recovery grows to a 30-minute interval without an attempt limit; success resets and watch events bypass the delay |
 | HTTP compatibility | AFD-disabled startup/install without policy CRD; AFD-enabled HTTP-only hubs retain the policy dependency and explicit HTTP listener behavior |
 
 Offline tests cover resolver/controller/model/provider contracts, real envtest
