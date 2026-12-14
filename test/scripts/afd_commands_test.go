@@ -137,7 +137,6 @@ func TestAFDCommandFailureStopsWork(t *testing.T) {
 func TestHTTPSInstallationRequiresPolicyOnlyOnHub(t *testing.T) {
 	afdTestEnvironment(t)
 	log := installAFDCommandStubs(t)
-	t.Setenv("ENABLE_ORIGIN_TLS", "")
 	output, err := runAFDScript(t, "./install-afd.sh")
 	if err != nil {
 		t.Fatalf("TLS installation failed: %s: %v\n%s", output, err, readAFDFile(t, log))
@@ -151,9 +150,8 @@ func TestHTTPSInstallationRequiresPolicyOnlyOnHub(t *testing.T) {
 	}
 	if strings.Contains(commands, "fleet-origin-tls-schema-reader") ||
 		strings.Contains(commands, "crd/internalserviceexports") ||
-		strings.Count(commands, "--set enableOriginTLS=true") != 1 ||
 		strings.Count(commands, "apply --server-side -f ") != 1 {
-		t.Fatalf("TLS prerequisites or capability flags missing: %s", commands)
+		t.Fatalf("hub policy prerequisites are missing or granted to members: %s", commands)
 	}
 }
 

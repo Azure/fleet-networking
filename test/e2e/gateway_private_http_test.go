@@ -416,15 +416,15 @@ func createPrivateHTTPWorkload(ctx context.Context) corev1.Service {
 }
 
 func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute,
-	serviceName string, credential azcore.TokenCredential, originTLS ...bool) gatewaymodel.GlobalGateway {
+	serviceName string, credential azcore.TokenCredential, https ...bool) gatewaymodel.GlobalGateway {
 	GinkgoHelper()
 	var model gatewaymodel.GlobalGateway
 	Eventually(ctx, func() error {
-		attachments, err := gatewayresolver.ResolveAttachments(gateway, route, route.Spec.ParentRefs[0], nil, originTLS...)
+		attachments, err := gatewayresolver.ResolveAttachments(gateway, route, route.Spec.ParentRefs[0], nil)
 		if err != nil {
 			return err
 		}
-		resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, hubCluster.Client(), route, attachments, originTLS...)
+		resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, hubCluster.Client(), route, attachments, https...)
 		if err != nil {
 			return err
 		}
@@ -453,7 +453,7 @@ func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route
 		model = gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
 			Listeners: []gatewaymodel.Listener{{Name: privateHTTPListener, Protocol: "HTTP", Port: 80}},
 			Routes:    []gatewaymodel.Route{resolved}}
-		if len(originTLS) != 0 && originTLS[0] {
+		if len(https) != 0 && https[0] {
 			model.Listeners = []gatewaymodel.Listener{{Name: string(gateway.Spec.Listeners[0].Name), Protocol: "HTTPS", Port: 443, DefaultCertificate: true}}
 		}
 		return nil

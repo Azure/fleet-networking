@@ -35,7 +35,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 	if model == nil || !reflect.DeepEqual(*model, staging.model) {
 		// HTTP discards stale results and reconciles again; programmed HTTPS must also
 		// request guarded suspension because the mismatch may reflect TLS revocation.
-		if r.EnableOriginTLS && staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
+		if staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
 			isHTTPSModel(staging.model) {
 			return false, errProvisioningIntentChanged
 		}
@@ -229,7 +229,7 @@ func (r *Reconciler) unprogrammableOwner(ctx context.Context, gateway *gatewayv1
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 		return frontdoor.GatewayOwner{}, errProvisioningIntentChanged
 	}
-	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class, false, r.EnableOriginTLS)
+	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class)
 	if err != nil {
 		return frontdoor.GatewayOwner{}, err
 	}

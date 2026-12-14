@@ -66,7 +66,7 @@ func ownershipModel(t *testing.T, c client.Client, gateway *gatewayv1.Gateway) g
 	if err := c.Get(context.Background(), client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
 		t.Fatal(err)
 	}
-	model, err := (&Reconciler{Client: c}).resolve(context.Background(), gateway.DeepCopy(), &class)
+	model, err := (&Reconciler{Client: c, APIReader: c}).resolve(context.Background(), gateway.DeepCopy(), &class)
 	if err != nil || model == nil || len(model.Routes) == 0 {
 		t.Fatalf("invalid ownership fixture: %#v, %v", model, err)
 	}

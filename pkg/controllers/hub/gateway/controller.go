@@ -44,7 +44,6 @@ type Reconciler struct {
 	GraphStager     DisabledGraphStager
 	HTTPProvisioner HTTPPreviewProvisioner
 	Recorder        events.EventRecorder
-	EnableOriginTLS bool
 }
 
 // DisabledGraphStager stages/prunes disabled resources or suspends an owned endpoint.
@@ -90,7 +89,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	}()
 	var current gatewayv1.Gateway
 	if err := r.Client.Get(ctx, request.NamespacedName, &current); err != nil {
-		if apierrors.IsNotFound(err) && r.EnableOriginTLS {
+		if apierrors.IsNotFound(err) {
 			// A prior finalization may have completed before its status patch succeeded.
 			current.Namespace, current.Name = request.Namespace, request.Name
 			now := metav1.Now()
@@ -104,17 +103,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	logger.V(2).Info("Reconciling Gateway", "deleting", current.DeletionTimestamp != nil)
 	if current.DeletionTimestamp != nil {
 		// Ownership cleanup must not depend on a still-valid class or resolvable backends.
-		var policyErr error
-		if r.EnableOriginTLS {
-			policyErr = r.reconcileTLSPolicies(ctx, &current)
-		}
+		policyErr := r.reconcileTLSPolicies(ctx, &current)
 		result, err := r.finalize(ctx, &current)
 		return result, errors.Join(err, policyErr)
 	}
-	var policyErr error
-	if r.EnableOriginTLS {
-		policyErr = r.reconcileTLSPolicies(ctx, &current)
-	}
+	policyErr := r.reconcileTLSPolicies(ctx, &current)
 	observation, observationErr := r.observeOrigins(ctx, &current)
 	logGatewayObservation(ctx, observation, observationErr)
 	staging, stagingErr := r.stageGraph(ctx, &current)
@@ -193,17 +186,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 }
 
 func (r *Reconciler) resolve(ctx context.Context, gateway *gatewayv1.Gateway, class *gatewayv1.GatewayClass) (*gatewaymodel.GlobalGateway, error) {
-	reader := client.Reader(r.Client)
-	if r.EnableOriginTLS {
-		// Bypass informer lag when resolving TLS authorization and origin eligibility.
-		reader = r.APIReader
+	if r.APIReader == nil {
+		return nil, fmt.Errorf("uncached API reader is required to resolve current Gateway intent")
 	}
-	return resolveGateway(ctx, reader, gateway, class, !r.EnableOriginTLS, r.EnableOriginTLS)
+	// Authorization must not depend on informer lag, for either listener protocol.
+	return resolveGateway(ctx, r.APIReader, gateway, class)
 }
 
 func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv1.Gateway,
-	class *gatewayv1.GatewayClass, indexed bool, originTLS bool) (*gatewaymodel.GlobalGateway, error) {
-	secure := originTLS && isHTTPSGateway(gateway)
+	class *gatewayv1.GatewayClass) (*gatewaymodel.GlobalGateway, error) {
+	// Listener protocol selects backend TLS; support is never capability-gated.
+	secure := isHTTPSGateway(gateway)
 	var candidate *gatewaymodel.GlobalGateway
 	accepted := gatewayAcceptance(gateway, class)
 	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
@@ -214,15 +207,11 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 	if configErr == nil {
 		model.WAFPolicyID = config.WAFPolicyID
 	}
-	resolveListeners(gateway, &model, &accepted, originTLS)
+	resolveListeners(gateway, &model, &accepted)
 	pending := "Awaiting observed AFD private HTTP graph convergence"
 	if accepted.Status == metav1.ConditionTrue {
 		var routes gatewayv1.HTTPRouteList
-		var options []client.ListOption
-		if indexed {
-			options = append(options, client.MatchingFields{gatewayresolver.HTTPRouteGatewayField: gateway.Namespace + "/" + gateway.Name})
-		}
-		if err := reader.List(ctx, &routes, options...); err != nil {
+		if err := reader.List(ctx, &routes); err != nil {
 			return nil, err
 		}
 		complete := true
@@ -237,18 +226,14 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 			if err := reader.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
 				return nil, err
 			}
-			attachments, err := resolveRouteAttachments(gateway, route, namespace.Labels, originTLS)
+			attachments, err := resolveRouteAttachments(gateway, route, namespace.Labels)
 			if err != nil {
 				return nil, err
 			}
 			if len(attachments) == 0 {
 				continue
 			}
-			resolveRoute := gatewayresolver.ResolveHTTPRoute
-			if !indexed {
-				resolveRoute = gatewayresolver.ResolveHTTPRouteUnindexed
-			}
-			resolved, err := resolveRoute(ctx, reader, route, attachments, secure)
+			resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, reader, route, attachments, secure)
 			if err != nil {
 				var resolutionErr *gatewayresolver.ResolutionError
 				if !errors.As(err, &resolutionErr) {
@@ -324,11 +309,11 @@ func referencesGateway(route *gatewayv1.HTTPRoute, gateway client.ObjectKey) boo
 }
 
 func resolveRouteAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute,
-	namespaceLabels map[string]string, originTLS bool) ([]gatewaymodel.RouteAttachment, error) {
+	namespaceLabels map[string]string) ([]gatewaymodel.RouteAttachment, error) {
 	var attachments []gatewaymodel.RouteAttachment
 	seen := make(map[string]bool)
 	for _, parent := range route.Spec.ParentRefs {
-		resolved, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespaceLabels, originTLS)
+		resolved, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespaceLabels)
 		if err != nil {
 			var attachmentErr *gatewayresolver.AttachmentError
 			if !errors.As(err, &attachmentErr) {
@@ -368,12 +353,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&fleetnetv1alpha1.InternalServiceExport{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency)).
 		Watches(&gatewayv1beta1.ReferenceGrant{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
-	if r.EnableOriginTLS {
-		if err := gatewayresolver.SetupTLSPolicyIndexes(context.Background(), mgr.GetFieldIndexer()); err != nil {
-			return err
-		}
-		builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
-	}
+	builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysForDependency))
 	return builder.Complete(r)
 }
 

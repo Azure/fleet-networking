@@ -91,9 +91,8 @@ jobs:
         AZURE_NETWORK_SETTING: ${{ scenario.value.AZURE_NETWORK_SETTING }}
         ENABLE_TRAFFIC_MANAGER: ${{ lower(scenario.value.ENABLE_TRAFFIC_MANAGER) }}
         ENABLE_AZURE_FRONT_DOOR: ${{ lower(scenario.value.ENABLE_AZURE_FRONT_DOOR) }}
-        # AFD CI requires HTTPS; local shell/chart opt-outs remain available.
+        # AFD CI requires HTTPS proof; standalone runs can still select HTTP proof.
         ENABLE_AFD_PRIVATE_HTTPS_PROOF: '$(ENABLE_AZURE_FRONT_DOOR)'
-        ENABLE_ORIGIN_TLS: '$(ENABLE_AFD_PRIVATE_HTTPS_PROOF)'
         ORIGIN_AKV_NAME: ${{ parameters.originKeyVaultName }}
         ORIGIN_AKV_CERT_NAME: ${{ parameters.originCertificateSecretName }}
         ORIGIN_AKV_CERT_VERSION: ${{ parameters.originCertificateSecretVersion }}

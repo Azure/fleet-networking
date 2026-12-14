@@ -140,9 +140,8 @@ Before configuring the solution:
    setting is independent of Traffic Manager. See the
    [member chart discovery guide](../../charts/member-net-controller-manager/README.md#private-origin-discovery-for-zero-public-exposure-ingress).
 4. Install Gateway API `v1.4.0` standard CRDs in the Fleet hub, including
-   BackendTLSPolicy `v1`: TLS capability now defaults on for AFD. For an
-   explicitly TLS-disabled HTTP-only test installation, standard-channel CRDs
-   suffice; see [disabling TLS](#disable-tls-for-testing).
+   BackendTLSPolicy `v1`. Every AFD-enabled hub requires the policy API, including
+   [HTTP-only test hubs](#http-and-https-support-and-test-selection).
 5. Install the proposed `hub-gateway-controller-manager` in the Fleet hub using
    the [independent chart guide](../../charts/hub-gateway-controller-manager/README.md).
    The chart requires an explicit image, defaults to AFD disabled, and references
@@ -658,7 +657,7 @@ or authorize ingress without a Gateway/HTTPRoute.
    do not manually populate its status. No TLS metadata/heartbeat or
    member BackendTLSPolicy is exported.
 4. On the **hub only**, explicitly install the pinned standard policy CRD
-   before enabling the hub capability:
+   before enabling AFD reconciliation:
 
    ```bash
    kubectl --context "${HUB_CONTEXT}" apply --server-side \
@@ -674,9 +673,9 @@ or authorize ingress without a Gateway/HTTPRoute.
    Preserve existing hub/member Fleet CRDs; no TLS-specific InternalServiceExport
    upgrade is needed.
 5. Enable the hub chart's `afd.enabled=true`, preserving its existing image,
-   cloud-config and resource-group settings. TLS capability defaults on; override
-   a previously saved opt-out with `--set enableOriginTLS=true` if necessary.
-   The binary equivalent is `--enable-afd=true` (TLS defaults to true).
+   cloud-config and resource-group settings. HTTP and HTTPS are both supported;
+   there is no separate TLS capability switch.
+   The binary equivalent is `--enable-afd=true`.
    AFD itself remains default-off. See the
    [hub installation contract](../../charts/hub-gateway-controller-manager/README.md#opt-in-https-installation-and-upgrade).
 6. The hub operator applies the policy and routing below after confirming the
@@ -892,71 +891,48 @@ finalizers and negative traffic evidence, then retire unused operator policies
 and member workloads/keys separately. Shared identities, DNS, certificates and
 unrelated Azure assets are outside Fleet cleanup.
 
-### Origin TLS capability flag
+### HTTP and HTTPS support and test selection
 
-The hub setting is named `enableOriginTLS` in Helm, `--enable-origin-tls` in the
-binary, and `EnableOriginTLS` in the Go reconciler configuration. Both the Helm
-value and binary flag default to **`true`**. The capability takes effect only
-when AFD is enabled; `afd.enabled` / `--enable-afd` separately default to `false`.
+AFD reconciliation always supports both HTTP/80 and HTTPS/443 listeners.
+`afd.enabled` / `--enable-afd` still default to **`false`**; enabling AFD requires
+the hub BackendTLSPolicy `v1` API, policy indexes/watches, cache readiness and
+policy-specific RBAC, even when every current listener is HTTP. Listener protocol,
+not a capability flag, determines the backend protocol and TLS validation.
 
-The explicit opt-out keeps HTTP-only test hubs independent of the
-BackendTLSPolicy API, while normal AFD-enabled installations enable TLS support
-by default. It allows HTTP provisioning, lifecycle and regression testing without
-installing the policy CRD or satisfying its informer readiness. With TLS enabled,
-the hub requires BackendTLSPolicy `v1` even if every current listener is HTTP.
-The flag enables support; it does not convert an HTTP listener into HTTPS.
+The former `enableOriginTLS` Helm value, `--enable-origin-tls` binary flag and
+`ENABLE_ORIGIN_TLS` test variable are retired. Remove them from saved release
+values, deployment arguments and test configuration. HTTP-only testing no longer
+has a mode that omits the policy API. Members still need no policy CRD or TLS
+controller flag, and application certificates remain application-owned.
 
-Setting it to `false` omits TLS policy indexes, watches and their cache-readiness
-dependency; the Helm chart also omits policy-specific RBAC. HTTP/80 remains
-supported, and HTTPS listeners are rejected rather than downgraded. This is a
-hub-only startup setting, not a per-policy availability control or a switch to
-disable certificate verification. Members need no corresponding TLS flag.
-Opting out does not uninstall the CRD or delete operator policies.
+#### HTTP-only test selection
 
-#### Disable TLS for testing
+Use HTTP/80 listeners and HTTP-serving origins. For standalone E2E runs, set
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` to select HTTP proof without HTTPS
+certificate fixtures. Keep the hub policy API installed; this selector does not
+change controller capability, policy watches, readiness or RBAC.
 
-TLS can be explicitly disabled for an HTTP-only test deployment with the chart
-value `enableOriginTLS=false` or binary flag `--enable-origin-tls=false`.
-Keep AFD enabled and configure HTTP/80 listeners and HTTP-serving origins;
-there is no automatic conversion or HTTP fallback for HTTPS resources.
-
-For an existing test release, preserve its other settings:
-
-```bash
-helm upgrade hub-gateway ./charts/hub-gateway-controller-manager \
-  --namespace fleet-system --reuse-values --set enableOriginTLS=false
-```
-
-This removes the policy CRD startup/watch dependency and policy-specific chart
-RBAC. For a fresh installation, add the same override to the chart's enabled
-installation command. **First withdraw active HTTPS routing and observe owned
-cleanup while TLS is still enabled**; turning the flag off does not itself
-disable an already provisioned AFD endpoint.
+There is no automatic conversion or HTTP fallback for HTTPS resources. Before
+disabling AFD reconciliation or downgrading the hub, withdraw active routing and
+observe owned cleanup while the controller is still running.
 
 #### Test coverage and test selection
 
-For standalone/local E2E runs with `ENABLE_AZURE_FRONT_DOOR=true`, controller
-capability and HTTPS proof selection are separate:
+For standalone/local E2E runs with `ENABLE_AZURE_FRONT_DOOR=true`:
 
-| Test mode | `ENABLE_ORIGIN_TLS` | `ENABLE_AFD_PRIVATE_HTTPS_PROOF` | What it exercises |
-|---|---|---|---|
-| HTTP-only hub | `false` | `false` | HTTP provisioning and lifecycle without a policy API dependency or HTTPS proof fixtures. |
-| HTTP with TLS capability installed | `true` | `false` | HTTP compatibility while retaining the policy API, indexes, watches and readiness requirements. |
-| HTTPS proof | `true` | `true` | HTTPS policy enforcement, origin TLS/SNI, forwarding/probes and isolation, with the required certificate fixtures and authorized live Azure environment. |
+| Test mode | `ENABLE_AFD_PRIVATE_HTTPS_PROOF` | What it exercises |
+|---|---|---|
+| HTTP proof | `false` | HTTP provisioning and lifecycle on the same HTTP/HTTPS-capable hub, without HTTPS proof certificate fixtures. The policy API is still required. |
+| HTTPS proof | `true` | HTTPS policy enforcement, origin TLS/SNI, forwarding/probes and isolation, with the required certificate fixtures and authorized live Azure environment. |
 
-Local AFD runs default both selections to `true`; requesting HTTPS proof with
-TLS capability disabled is rejected. The shell installer maps `ENABLE_ORIGIN_TLS`
-to the Helm value; changing proof selection alone does not disable controller
-TLS support. Existing manager-setup and Helm tests cover the HTTP-only API/RBAC
-opt-out; listener tests cover rejection of HTTPS while disabled.
+Local AFD runs default HTTPS proof selection to `true`; non-AFD runs default it
+to `false`. The installer always installs the pinned hub policy CRD for AFD.
+Manager-setup and Helm tests verify the required policy dependency/RBAC;
+listener tests verify both protocols without capability opt-in.
 
-AFD CI requires HTTPS, sets both selections to `true`, and has no TLS opt-out
-parameter. The flag is not an escape hatch for making HTTPS CI pass without
-testing HTTPS. Offline tests do not establish Azure certificate trust,
-permissions or live delivery.
-
-Restore the capability with `enableOriginTLS=true` / `--enable-origin-tls=true`
-after ensuring the hub policy CRD is installed.
+AFD CI requires HTTPS proof and has no TLS opt-out parameter. Selecting local
+HTTP proof is not an escape hatch for making HTTPS CI pass without testing HTTPS.
+Offline tests do not establish Azure certificate trust, permissions or delivery.
 
 The [engineering proposal and test matrix](../design/gep-1748-https-origins-proposal.md#e2e-testing-requirements)
 and [fixture runbook](../../test/https-origins-certificates.md) separate offline

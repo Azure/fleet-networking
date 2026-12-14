@@ -9,8 +9,9 @@ are authorized by this document.
 
 The installed-controller fixture is selected by default for AFD E2E runs and
 uses the `afd-private-https-proof` label. Non-AFD runs do not select it. Set
-`ENABLE_ORIGIN_TLS=false` and `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` for an
-explicitly HTTP-only run. The fixture exercises system-verified edge
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` for an HTTP-only proof run without
+changing controller capability or removing its policy API dependency.
+The fixture exercises system-verified edge
 HTTPS, member TLS/SNI and real probe logs, exact Private Link approvals, no HTTP
 fallback/redirect, both-member delivery, operator hub-policy deletion,
 sustained withdrawal and owned cleanup. This is not
@@ -42,11 +43,12 @@ After obtaining scope approval, use the existing E2E environment with candidate
 images. Supply `ENABLE_AZURE_FRONT_DOOR=true`,
 `ENABLE_AFD_PRIVATE_HTTPS_PROOF=true`, `AZURE_SUBSCRIPTION_ID`,
 `AZURE_RESOURCE_GROUP` and the normal verified hub/member contexts.
-`ENABLE_ORIGIN_TLS` defaults to AFD enablement, and the HTTPS proof defaults to
-that capability. Both can be explicitly disabled for local HTTP-only testing.
+HTTPS proof defaults to AFD enablement and can be deselected for local
+HTTP-only testing with `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false`. HTTP and HTTPS
+support remain unconditional whenever AFD reconciliation is enabled.
 The existing
 install script installs the pinned standard policy CRD **only on the hub**
-before enabling the hub TLS capability. Members retain private-origin discovery;
+before enabling AFD reconciliation. Members retain private-origin discovery;
 they require no policy CRD, TLS flag, TLS transport schema or hub-schema reads.
 The script grants no AKV/Secret access to the controllers.
 
@@ -96,7 +98,7 @@ disabling validation.
 
 Set `afdOnly=true` in the existing pipeline to run only AFD jobs. HTTPS support
 and proof are required in AFD CI; the pipeline has no TLS opt-out parameter.
-Use local shell/chart overrides for HTTP-only testing. Supply
+Use the local proof selector for HTTP-only testing. Supply
 `azureSubscriptionId` and `originTLSHostname` as run parameters, or leave their
 `use-pipeline-variable` defaults to reuse saved non-secret `AZURE_SUBSCRIPTION_ID`
 and `ORIGIN_TLS_HOSTNAME` pipeline variables, as described in the

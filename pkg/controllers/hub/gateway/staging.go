@@ -115,7 +115,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
 	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
 	// not just the supported single-listener shape.
-	if !r.EnableOriginTLS || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+	if r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
 		return listener.Protocol == gatewayv1.HTTPSProtocolType
 	}) {
 		return nil, cause

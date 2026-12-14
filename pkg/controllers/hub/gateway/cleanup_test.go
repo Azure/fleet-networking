@@ -29,6 +29,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
+	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
@@ -62,7 +63,7 @@ type cleanupAPIReader struct {
 }
 
 func (r cleanupAPIReader) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
-	if _, ok := object.(*corev1.Namespace); ok {
+	if _, ok := object.(*corev1.Namespace); ok && key.Name == metav1.NamespaceSystem {
 		return r.hub.Get(ctx, key, object, options...)
 	}
 	return r.Reader.Get(ctx, key, object, options...)
@@ -139,7 +140,9 @@ func TestGatewayFinalizesOwnedProfileWithoutClass(t *testing.T) {
 				gateway.DeletionTimestamp = nil
 			}
 			cachedHub := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceSystem, UID: "stale-hub"}}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(gateway, cachedHub).Build()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(gateway, cachedHub).
+				WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteGatewayField, func(client.Object) []string { return nil }).
+				WithIndex(&gatewayv1.BackendTLSPolicy{}, gatewayresolver.TLSPolicyAncestorField, func(client.Object) []string { return nil }).Build()
 			readerBuilder := fake.NewClientBuilder().WithScheme(scheme)
 			if !tt.missingHub {
 				hub := cachedHub.DeepCopy()

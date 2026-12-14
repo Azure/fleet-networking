@@ -216,6 +216,7 @@ func TestHTTPControllerFailureClearsReadiness(t *testing.T) {
 						return failure
 					},
 				})
+				r.APIReader = r.Client
 			}
 			_, err := r.Reconcile(context.Background(), request)
 			if err == nil {
@@ -481,6 +482,7 @@ func TestHTTPControllerUnprogrammableWithdrawalRequiresFreshEvidence(t *testing.
 			if err := c.Update(ctx, &export); err != nil {
 				t.Fatal(err)
 			}
+			exportReads := 0
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if readFails {
@@ -490,8 +492,11 @@ func TestHTTPControllerUnprogrammableWithdrawalRequiresFreshEvidence(t *testing.
 						return err
 					}
 					if exports, ok := list.(*fleetnetv1alpha1.InternalServiceExportList); ok {
-						for i := range exports.Items {
-							exports.Items[i].Spec.PrivateLinkOrigin.Ready = true
+						exportReads++
+						if exportReads > 1 {
+							for i := range exports.Items {
+								exports.Items[i].Spec.PrivateLinkOrigin.Ready = true
+							}
 						}
 					}
 					return nil

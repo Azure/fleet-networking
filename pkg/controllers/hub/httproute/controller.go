@@ -31,8 +31,7 @@ import (
 
 // Reconciler owns only the AFD controller's HTTPRoute parent statuses.
 type Reconciler struct {
-	Client          client.Client
-	EnableOriginTLS bool
+	Client client.Client
 }
 
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes;referencegrants,verbs=get;list;watch
@@ -112,7 +111,7 @@ func (r *Reconciler) resolve(ctx context.Context, route *gatewayv1.HTTPRoute, ga
 		if err := r.Client.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
 			return err
 		}
-		_, err := gatewayresolver.ResolveAttachments(gateway, route, status.ParentRef, namespace.Labels, r.EnableOriginTLS)
+		_, err := gatewayresolver.ResolveAttachments(gateway, route, status.ParentRef, namespace.Labels)
 		if err != nil {
 			var attachmentErr *gatewayresolver.AttachmentError
 			if !errors.As(err, &attachmentErr) {
@@ -129,7 +128,7 @@ func (r *Reconciler) resolve(ctx context.Context, route *gatewayv1.HTTPRoute, ga
 		}
 	}
 	// Reference validity is independent of supported routing intent and origin readiness.
-	secure := r.EnableOriginTLS && len(gateway.Spec.Listeners) == 1 && gateway.Spec.Listeners[0].Protocol == gatewayv1.HTTPSProtocolType
+	secure := len(gateway.Spec.Listeners) == 1 && gateway.Spec.Listeners[0].Protocol == gatewayv1.HTTPSProtocolType
 	resolved, err := r.resolveReferences(ctx, route, secure)
 	if err != nil {
 		return err
@@ -139,7 +138,7 @@ func (r *Reconciler) resolve(ctx context.Context, route *gatewayv1.HTTPRoute, ga
 	return nil
 }
 
-func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTTPRoute, originTLS ...bool) (metav1.Condition, error) {
+func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTTPRoute, https ...bool) (metav1.Condition, error) {
 	resolved := metav1.Condition{Type: string(gatewayv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue,
 		Reason: string(gatewayv1.RouteReasonResolvedRefs), Message: "Backend references are valid; AFD programming and private traffic are verified independently", ObservedGeneration: route.Generation}
 	for _, rule := range route.Spec.Rules {
@@ -150,7 +149,7 @@ func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTT
 			}
 		}
 		for _, backend := range rule.BackendRefs {
-			_, err := gatewayresolver.ResolveBackend(ctx, r.Client, route.Namespace, backend, originTLS...)
+			_, err := gatewayresolver.ResolveBackend(ctx, r.Client, route.Namespace, backend, https...)
 			if err == nil {
 				continue
 			}
@@ -179,9 +178,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&fleetnetv1alpha1.InternalServiceExport{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
 		Watches(&gatewayv1beta1.ReferenceGrant{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency))
-	if r.EnableOriginTLS {
-		builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency))
-	}
+	builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency))
 	return builder.Complete(r)
 }
 

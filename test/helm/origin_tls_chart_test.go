@@ -25,8 +25,10 @@ import (
 
 func TestGatewayChartOriginTLS(t *testing.T) {
 	got := renderChart(t, helmSetFlag, enabledConfiguration)
-	if !slices.Contains(got.deployment.Spec.Template.Spec.Containers[0].Args, "--enable-origin-tls=true") {
-		t.Fatal("enabled origin TLS flag is missing")
+	for _, arg := range got.deployment.Spec.Template.Spec.Containers[0].Args {
+		if strings.HasPrefix(arg, "--enable-origin-tls") {
+			t.Fatal("retired TLS capability flag was passed to the manager")
+		}
 	}
 	var policies []rbacv1.PolicyRule
 	for _, rule := range got.clusterRole.Rules {
@@ -46,20 +48,6 @@ func TestGatewayChartOriginTLS(t *testing.T) {
 		"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},
 		"gateway.networking.k8s.io/backendtlspolicies/status": {verbGet, verbUpdate, verbPatch},
 	})
-}
-
-func TestGatewayChartOriginTLSOptOut(t *testing.T) {
-	got := renderChart(t, helmSetFlag, enabledConfiguration+",enableOriginTLS=false")
-	if !slices.Contains(got.deployment.Spec.Template.Spec.Containers[0].Args, "--enable-origin-tls=false") {
-		t.Fatal("explicit TLS opt-out was not passed to the manager")
-	}
-	for _, rule := range got.clusterRole.Rules {
-		for _, resource := range rule.Resources {
-			if strings.HasPrefix(resource, "backendtlspolicies") || resource == "customresourcedefinitions" {
-				t.Fatalf("HTTP-only opt-out retains a TLS dependency: %#v", rule)
-			}
-		}
-	}
 }
 
 func TestMemberChartHasNoOriginTLSPolicyDependency(t *testing.T) {

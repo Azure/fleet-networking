@@ -46,7 +46,6 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		if os.Getenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF") != "true" {
 			Skip("Explicit live authorization and ENABLE_AFD_PRIVATE_HTTPS_PROOF=true are required")
 		}
-		Expect(os.Getenv("ENABLE_ORIGIN_TLS")).To(Equal("true"))
 		Expect(os.Getenv("ENABLE_AZURE_FRONT_DOOR")).To(Equal("true"))
 		Expect(retainedAFDSetup).To(BeFalse(), "TLS proof does not support retained resources or secret fixtures")
 		fixture, err := tlsfixture.FromEnv(os.Getenv)

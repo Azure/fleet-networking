@@ -168,7 +168,7 @@ without an endpoint remains asynchronous.
 The customer howto separately documents
 [fail-open versus fail-closed behavior and enforcement limits](../howtos/gateway-api-afd-configuration.md#fail-open-and-fail-closed-behavior)
 and the
-[origin TLS capability flag's defaults, purpose and test modes](../howtos/gateway-api-afd-configuration.md#origin-tls-capability-flag).
+[unconditional HTTP/HTTPS support and test selection](../howtos/gateway-api-afd-configuration.md#http-and-https-support-and-test-selection).
 
 Gateway `Programmed=True` and endpoint publication describe the matching,
 enabled, provisioned graph. They do not prove Private Link approval, certificate
@@ -186,15 +186,13 @@ incomplete inventory. Deliberately zero-weight members are not degradation.
 
 ## Installation, migration and operations
 
-The hub `enableOriginTLS` / `--enable-origin-tls` capability defaults on when
-AFD is enabled; AFD itself remains default-off. AFD-disabled startup has no TLS
-dependency. AFD-enabled startup registers the typed BackendTLSPolicy `v1` indexes
-and informer unless TLS is explicitly disabled. As with other Gateway APIs,
-unavailable `v1` blocks normal setup or initial cache synchronization, and failed
-policy list/watch requests cannot satisfy cache readiness. No CRD-definition
-read permission is required. Set `enableOriginTLS=false` /
-`--enable-origin-tls=false` for HTTP-only testing without the standard policy
-dependency. Existing HTTP listeners are not converted into HTTPS.
+HTTP and HTTPS are always supported when AFD is enabled; AFD itself remains
+default-off. AFD-disabled startup has no TLS dependency. AFD-enabled startup
+registers the typed BackendTLSPolicy `v1` indexes and informer unconditionally.
+As with other Gateway APIs, unavailable `v1` blocks normal setup or initial cache
+synchronization, and failed policy list/watch requests cannot satisfy cache
+readiness. No CRD-definition read permission is required. HTTP-only test hubs
+also require the policy API; HTTP listeners are not converted into HTTPS.
 
 Members retain only existing private-origin discovery. They need no TLS flag,
 policy CRD/watch/RBAC, TLS transport schema upgrade or hub CRD-read grant.
@@ -202,7 +200,7 @@ Hub policy RBAC is `get/list/watch`, plus status `get/update/patch`; no policy
 spec create/update/delete or application Secret/Key Vault access is added.
 See the [hub chart](../../charts/hub-gateway-controller-manager/README.md#opt-in-https-installation-and-upgrade).
 
-Do not flip a live HTTP backend into HTTPS or disable the hub capability while
+Do not flip a live HTTP backend into HTTPS or disable AFD reconciliation while
 HTTPS resources remain active. Quiesce and withdraw the old route, observe
 cleanup, prepare member TLS, then apply the HTTPS configuration. For hostname
 rotation, deploy certificates covering both old and new names everywhere before
@@ -224,10 +222,9 @@ Azure resources are never deleted by Fleet.
 ## E2E testing requirements
 
 AFD E2E runs select the installed-controller HTTPS fixture by default.
-`ENABLE_ORIGIN_TLS` defaults to AFD enablement and
-`ENABLE_AFD_PRIVATE_HTTPS_PROOF` defaults to the TLS capability. Explicitly set
-both to `false` for HTTP-only testing, or set only the proof to `false` to test
-HTTP with TLS capability still enabled. These are local testing overrides;
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF` defaults to AFD enablement. Set it to `false`
+for local HTTP-only proof without changing the hub's HTTP/HTTPS support or
+removing the policy API requirement. This is a local testing override;
 AFD CI requires HTTPS and exposes no TLS opt-out parameter. CI resolves the
 latest certificate backing-secret version once at preflight and reuses that
 exact version throughout the job. Non-AFD runs remain unaffected.
@@ -245,7 +242,7 @@ proposal; subscription, resource group and operation scope need explicit approva
 | Withdrawal and cleanup | No HTTP forwarding/redirect, sustained negative HTTPS evidence after hub-policy deletion, owned cleanup and unchanged baseline MCS membership |
 | Lifecycle and isolation | Existing source discovery, member removal, private-origin drift and ownership failures retain exact isolation or explicit withdrawal/error behavior |
 | Rotation/recovery | Same-name renewal, dual-name migration, policy recreation and controller restart tested without stale authority or unrelated deletion |
-| HTTP compatibility | AFD-disabled or explicitly TLS-disabled startup/install without policy CRD; unchanged explicit HTTP listener behavior |
+| HTTP compatibility | AFD-disabled startup/install without policy CRD; AFD-enabled HTTP-only hubs retain the policy dependency and explicit HTTP listener behavior |
 
 Offline tests cover resolver/controller/model/provider contracts, real envtest
 admission/watches, chart/install behavior and fixture safety. Compiling a live

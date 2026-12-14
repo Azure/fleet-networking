@@ -2,9 +2,8 @@
 
 export ENABLE_TRAFFIC_MANAGER="${ENABLE_TRAFFIC_MANAGER:-false}"
 export ENABLE_AZURE_FRONT_DOOR="${ENABLE_AZURE_FRONT_DOOR:-false}"
-# Default local AFD runs to HTTPS while preserving explicit HTTP-only overrides.
-export ENABLE_ORIGIN_TLS="${ENABLE_ORIGIN_TLS:-$ENABLE_AZURE_FRONT_DOOR}"
-export ENABLE_AFD_PRIVATE_HTTPS_PROOF="${ENABLE_AFD_PRIVATE_HTTPS_PROOF:-$ENABLE_ORIGIN_TLS}"
+# Proof selection does not change the hub's HTTP/HTTPS capability or policy API requirement.
+export ENABLE_AFD_PRIVATE_HTTPS_PROOF="${ENABLE_AFD_PRIVATE_HTTPS_PROOF:-$ENABLE_AZURE_FRONT_DOOR}"
 export RETAIN_AFD_E2E_SETUP="${RETAIN_AFD_E2E_SETUP:-false}"
 export AZURE_NETWORK_SETTING="${AZURE_NETWORK_SETTING:-shared-vnet}"
 
@@ -44,19 +43,13 @@ export MEMBER_CLUSTER_2="${MEMBER_CLUSTER_2:-member-2}"
 export MEMBER_CLUSTER_3="${MEMBER_CLUSTER_3:-member-3}"
 export MEMBER_CLUSTER_4="${MEMBER_CLUSTER_4:-member-4}"
 
-for flag in "$ENABLE_ORIGIN_TLS" "$ENABLE_AFD_PRIVATE_HTTPS_PROOF"; do
-  if [[ "$flag" != true && "$flag" != false ]]; then
-    echo "error: TLS capability and proof selections must be true or false" >&2
-    return 1
-  fi
-done
-if [[ "$ENABLE_ORIGIN_TLS" == true && "$ENABLE_AZURE_FRONT_DOOR" != true ]]; then
-  echo "error: ENABLE_ORIGIN_TLS requires ENABLE_AZURE_FRONT_DOOR=true" >&2
+if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" != true && "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" != false ]]; then
+  echo "error: HTTPS proof selection must be true or false" >&2
   return 1
 fi
 if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true &&
-      ( "$ENABLE_ORIGIN_TLS" != true || "$RETAIN_AFD_E2E_SETUP" == true ) ]]; then
-  echo "error: HTTPS proof requires TLS capability and does not support retained secret fixtures" >&2
+      ( "$ENABLE_AZURE_FRONT_DOOR" != true || "$RETAIN_AFD_E2E_SETUP" == true ) ]]; then
+  echo "error: HTTPS proof requires AFD and does not support retained secret fixtures" >&2
   return 1
 fi
 if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then

@@ -189,7 +189,7 @@ func TestGatewayStagingGuardFailuresAndSkips(t *testing.T) {
 			r := &Reconciler{Client: c, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 			switch tt.name {
 			case "nil injection":
-				r.GraphStager, r.APIReader, r.ProfileCleanup = nil, nil, nil
+				r.GraphStager, r.ProfileCleanup = nil, nil
 			case emptyGatewayCase:
 				if err := c.Delete(ctx, route); err != nil {
 					t.Fatal(err)

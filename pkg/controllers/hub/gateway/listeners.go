@@ -30,7 +30,7 @@ func isHTTPSModel(model gatewaymodel.GlobalGateway) bool {
 // resolveListeners validates listener configuration and conflicts, populates
 // model.Listeners, and initializes gateway.Status.Listeners with pending readiness.
 // Invalid, conflicting or missing listeners also mark the Gateway unaccepted.
-func resolveListeners(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGateway, accepted *metav1.Condition, originTLS ...bool) {
+func resolveListeners(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGateway, accepted *metav1.Condition) {
 	previous := gateway.Status.Listeners
 	gateway.Status.Listeners = nil
 	for _, listener := range gateway.Spec.Listeners {
@@ -41,7 +41,7 @@ func resolveListeners(gateway *gatewayv1.Gateway, model *gatewaymodel.GlobalGate
 				break
 			}
 		}
-		listenerErr := gatewayresolver.ValidateListener(listener, gateway.Spec, originTLS...)
+		listenerErr := gatewayresolver.ValidateListener(listener, gateway.Spec)
 		conflicted := false
 		for _, other := range gateway.Spec.Listeners {
 			if other.Name != listener.Name && other.Protocol == listener.Protocol && other.Port == listener.Port &&

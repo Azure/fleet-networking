@@ -51,7 +51,7 @@ func GatewayParentKey(namespace string, parent gatewayv1.ParentReference) (types
 }
 
 // ValidateListener checks the supported listener subset and Gateway-wide limits.
-func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.GatewaySpec, originTLS ...bool) error {
+func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.GatewaySpec) error {
 	if len(gatewaySpec.Listeners) != 1 {
 		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "AFD execution subset requires exactly one listener"}
 	}
@@ -59,7 +59,7 @@ func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.Gateway
 	if gatewaySpec.TLS != nil {
 		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalid, Message: "Gateway spec.tls client validation and backend client certificates are unsupported; use BackendTLSPolicy for origin TLS"}
 	}
-	secure := len(originTLS) != 0 && originTLS[0] && listener.Protocol == gatewayv1.HTTPSProtocolType
+	secure := listener.Protocol == gatewayv1.HTTPSProtocolType
 	if secure {
 		tls := listener.TLS
 		if listener.Port != 443 || listener.Hostname != nil || tls == nil || ptr.Deref(tls.Mode, gatewayv1.TLSModeTerminate) != gatewayv1.TLSModeTerminate ||
@@ -67,7 +67,7 @@ func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.Gateway
 			return &ListenerError{Reason: gatewayv1.ListenerReasonInvalidCertificateRef, Message: "HTTPS requires port 443, termination with exactly the Fleet default-certificate option, no certificateRefs or hostname"}
 		}
 	} else if listener.Protocol != gatewayv1.HTTPProtocolType || listener.Port != 80 {
-		return &ListenerError{Reason: gatewayv1.ListenerReasonUnsupportedProtocol, Message: fmt.Sprintf("listener %q requires HTTP on port 80", listener.Name)}
+		return &ListenerError{Reason: gatewayv1.ListenerReasonUnsupportedProtocol, Message: fmt.Sprintf("listener %q requires HTTP on port 80 or HTTPS on port 443", listener.Name)}
 	}
 	if !secure && listener.TLS != nil {
 		return &ListenerError{Reason: gatewayv1.ListenerReasonInvalidCertificateRef, Message: "TLS configuration is unsupported in the HTTP preview"}
@@ -107,7 +107,7 @@ func ValidateListener(listener gatewayv1.Listener, gatewaySpec gatewayv1.Gateway
 // ResolveAttachments enforces parent selection, namespace policy and hostname
 // intersection. Namespace labels must come from the route's Namespace object.
 func ResolveAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, parent gatewayv1.ParentReference,
-	namespaceLabels map[string]string, originTLS ...bool) ([]gatewaymodel.RouteAttachment, error) {
+	namespaceLabels map[string]string) ([]gatewaymodel.RouteAttachment, error) {
 	key, recognized := GatewayParentKey(route.Namespace, parent)
 	if !recognized || key != client.ObjectKeyFromObject(gateway) || gateway.DeletionTimestamp != nil {
 		return nil, &AttachmentError{Reason: gatewayv1.RouteReasonNoMatchingParent, Message: "parent does not identify an available Gateway"}
@@ -123,7 +123,7 @@ func ResolveAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute, 
 			continue
 		}
 		selected = true
-		if err := ValidateListener(listener, gateway.Spec, originTLS...); err != nil {
+		if err := ValidateListener(listener, gateway.Spec); err != nil {
 			continue
 		}
 		from := gatewayv1.NamespacesFromSame
@@ -193,17 +193,17 @@ func ValidateHTTPRoute(route *gatewayv1.HTTPRoute) error {
 
 // ResolveBackend authorizes a reference before reading its target and uses the
 // same source-service field index as the existing hub networking controllers.
-func ResolveBackend(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, originTLS ...bool) (gatewaymodel.Backend, error) {
-	return resolveBackend(ctx, reader, namespace, ref, true, originTLS...)
+func ResolveBackend(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, https ...bool) (gatewaymodel.Backend, error) {
+	return resolveBackend(ctx, reader, namespace, ref, true, https...)
 }
 
 // ResolveBackendUnindexed reads complete API inventory for authorization.
-func ResolveBackendUnindexed(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, originTLS ...bool) (gatewaymodel.Backend, error) {
-	return resolveBackend(ctx, reader, namespace, ref, false, originTLS...)
+func ResolveBackendUnindexed(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, https ...bool) (gatewaymodel.Backend, error) {
+	return resolveBackend(ctx, reader, namespace, ref, false, https...)
 }
 
-func resolveBackend(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, indexed bool, originTLS ...bool) (gatewaymodel.Backend, error) {
-	secure := len(originTLS) != 0 && originTLS[0]
+func resolveBackend(ctx context.Context, reader client.Reader, namespace string, ref gatewayv1.HTTPBackendRef, indexed bool, https ...bool) (gatewaymodel.Backend, error) {
+	secure := len(https) != 0 && https[0]
 	if secure {
 		indexed = false
 	}
@@ -226,7 +226,7 @@ func resolveBackend(ctx context.Context, reader client.Reader, namespace string,
 	if err := reader.List(ctx, &exports, options...); err != nil {
 		return gatewaymodel.Backend{}, fmt.Errorf("list backend internal exports: %w", err)
 	}
-	backend, err := Resolve(namespace, ref, &service, exports.Items, originTLS...)
+	backend, err := Resolve(namespace, ref, &service, exports.Items, https...)
 	if err != nil {
 		return gatewaymodel.Backend{}, err
 	}
@@ -277,20 +277,20 @@ func AuthorizeBackendReference(namespace string, ref gatewayv1.HTTPBackendRef) e
 // ResolveHTTPRoute builds rule-scoped private intent. An unavailable origin does
 // not hide invalid references in subsequent rules or produce a partial route.
 func ResolveHTTPRoute(ctx context.Context, reader client.Reader, route *gatewayv1.HTTPRoute,
-	attachments []gatewaymodel.RouteAttachment, originTLS ...bool) (gatewaymodel.Route, error) {
-	return resolveHTTPRoute(ctx, reader, route, attachments, true, originTLS...)
+	attachments []gatewaymodel.RouteAttachment, https ...bool) (gatewaymodel.Route, error) {
+	return resolveHTTPRoute(ctx, reader, route, attachments, true, https...)
 }
 
 // ResolveHTTPRouteUnindexed applies the same authorization and backend validation
 // without cache-only export selectors. Callers requiring current API observations
 // must supply an uncached reader; all exports are listed and filtered by identity.
 func ResolveHTTPRouteUnindexed(ctx context.Context, reader client.Reader, route *gatewayv1.HTTPRoute,
-	attachments []gatewaymodel.RouteAttachment, originTLS ...bool) (gatewaymodel.Route, error) {
-	return resolveHTTPRoute(ctx, reader, route, attachments, false, originTLS...)
+	attachments []gatewaymodel.RouteAttachment, https ...bool) (gatewaymodel.Route, error) {
+	return resolveHTTPRoute(ctx, reader, route, attachments, false, https...)
 }
 
 func resolveHTTPRoute(ctx context.Context, reader client.Reader, route *gatewayv1.HTTPRoute,
-	attachments []gatewaymodel.RouteAttachment, indexed bool, originTLS ...bool) (gatewaymodel.Route, error) {
+	attachments []gatewaymodel.RouteAttachment, indexed bool, https ...bool) (gatewaymodel.Route, error) {
 	if err := ValidateHTTPRoute(route); err != nil {
 		return gatewaymodel.Route{}, err
 	}
@@ -298,7 +298,7 @@ func resolveHTTPRoute(ctx context.Context, reader client.Reader, route *gatewayv
 		CreationTimestamp: route.CreationTimestamp.Time, Attachments: attachments}
 	var unavailable error
 	for _, rule := range route.Spec.Rules {
-		backend, err := resolveBackend(ctx, reader, route.Namespace, rule.BackendRefs[0], indexed, originTLS...)
+		backend, err := resolveBackend(ctx, reader, route.Namespace, rule.BackendRefs[0], indexed, https...)
 		if err != nil {
 			var resolutionErr *ResolutionError
 			if !errors.As(err, &resolutionErr) || !resolutionErr.ReferenceValid {

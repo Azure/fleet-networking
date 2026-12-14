@@ -200,7 +200,7 @@ func (r *Reconciler) tlsPolicyAttached(ctx context.Context, gateway *gatewayv1.G
 			continue
 		}
 		if gateway.DeletionTimestamp != nil || !isHTTPSGateway(gateway) ||
-			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], gateway.Spec, true) != nil ||
+			gatewayresolver.ValidateListener(gateway.Spec.Listeners[0], gateway.Spec) != nil ||
 			len(gateway.Spec.Addresses) != 0 || gateway.Spec.Infrastructure != nil {
 			continue
 		}
@@ -232,7 +232,7 @@ func (r *Reconciler) tlsPolicyAttached(ctx context.Context, gateway *gatewayv1.G
 			}
 			namespaces[route.Namespace] = namespace
 		}
-		attachments, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespace.Labels, true)
+		attachments, err := gatewayresolver.ResolveAttachments(gateway, route, parent, namespace.Labels)
 		if err == nil && len(attachments) != 0 {
 			return true, nil
 		}

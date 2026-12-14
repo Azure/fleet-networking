@@ -79,7 +79,7 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 		{"Standard rejected", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			g.Annotations = map[string]string{"networking.fleet.azure.com/afd-sku": "Standard_AzureFrontDoor"}
 		}, metav1.ConditionFalse},
-		{"HTTPS unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
+		{"HTTPS on HTTP port rejected", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
 			g.Spec.Listeners[0].Protocol = gatewayv1.HTTPSProtocolType
 		}, metav1.ConditionFalse},
 		{"TLS references unsupported", func(g *gatewayv1.Gateway, _ *gatewayv1.GatewayClass) {
@@ -111,8 +111,9 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 				Spec: gatewayv1.GatewaySpec{GatewayClassName: "afd", Listeners: []gatewayv1.Listener{{Name: "http", Protocol: gatewayv1.HTTPProtocolType, Port: 80}}}}
 			tt.change(gateway, class)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(gateway, class).WithObjects(gateway, class).
-				WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteGatewayField, func(client.Object) []string { return nil }).Build()
-			r := &Reconciler{Client: c}
+				WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteGatewayField, func(client.Object) []string { return nil }).
+				WithIndex(&gatewayv1.BackendTLSPolicy{}, gatewayresolver.TLSPolicyAncestorField, func(client.Object) []string { return nil }).Build()
+			r := &Reconciler{Client: c, APIReader: c}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(context.Background(), request); err != nil {
 				t.Fatal(err)
@@ -135,8 +136,8 @@ func TestReconcileGatewayControlPlaneOnly(t *testing.T) {
 			}
 			if listener := gateway.Spec.Listeners[0]; listener.TLS != nil && len(listener.TLS.CertificateRefs) != 0 {
 				resolved := meta.FindStatusCondition(got.Status.Listeners[0].Conditions, "ResolvedRefs")
-				if resolved == nil || resolved.Status != metav1.ConditionUnknown || resolved.Reason != string(gatewayv1.ListenerReasonPending) {
-					t.Fatalf("unread TLS references claimed resolved: %#v", got.Status.Listeners)
+				if resolved == nil || resolved.Status != metav1.ConditionFalse || resolved.Reason != string(gatewayv1.ListenerReasonInvalidCertificateRef) {
+					t.Fatalf("unsupported certificate reference was not rejected: %#v", got.Status.Listeners)
 				}
 			}
 			version := got.ResourceVersion

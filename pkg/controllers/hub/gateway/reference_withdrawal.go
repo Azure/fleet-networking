@@ -104,8 +104,7 @@ func (r *Reconciler) routeReferenceDenied(ctx context.Context, gateway *gatewayv
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: route.Namespace}, &namespace); err != nil {
 		return false, fmt.Errorf("read route namespace before reference withdrawal: %w", err)
 	}
-	// Keep this scan HTTP-only; TLS-aware resolution handles HTTPS intent separately.
-	attachments, err := resolveRouteAttachments(gateway.DeepCopy(), route, namespace.Labels, false)
+	attachments, err := resolveRouteAttachments(gateway.DeepCopy(), route, namespace.Labels)
 	if err != nil || len(attachments) == 0 {
 		return false, err
 	}

@@ -77,7 +77,7 @@ func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.
 	provider := &fakeHTTPProvisioner{}
 	provider.progress.State, provider.progress.EndpointHostName = "Programmed", httpPreviewHostname
 	provider.suspension.State = "Suspended"
-	return c, gateway, route, &Reconciler{Client: c, APIReader: c, EnableOriginTLS: true,
+	return c, gateway, route, &Reconciler{Client: c, APIReader: c,
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}, provider
 }
 
@@ -114,7 +114,7 @@ func TestListenerCountConsistentAcrossStatusAndAttachments(t *testing.T) {
 			current.Spec.Listeners = tt.listeners
 			accepted := metav1.Condition{Status: metav1.ConditionTrue}
 			model := gatewaymodel.GlobalGateway{}
-			resolveListeners(current, &model, &accepted, true)
+			resolveListeners(current, &model, &accepted)
 			want := metav1.ConditionFalse
 			if len(tt.listeners) == 1 {
 				want = metav1.ConditionTrue
@@ -128,7 +128,7 @@ func TestListenerCountConsistentAcrossStatusAndAttachments(t *testing.T) {
 					t.Errorf("listener %s acceptance = %+v, want %s", listener.Name, condition, want)
 				}
 			}
-			attachments, err := gatewayresolver.ResolveAttachments(current, route, route.Spec.ParentRefs[0], nil, true)
+			attachments, err := gatewayresolver.ResolveAttachments(current, route, route.Spec.ParentRefs[0], nil)
 			if want == metav1.ConditionTrue {
 				if err != nil || len(attachments) != 1 {
 					t.Fatalf("single listener attachments = %+v, error = %v", attachments, err)
@@ -152,7 +152,6 @@ func TestListenerReferenceConditionsFollowValidationReason(t *testing.T) {
 	for _, tt := range []struct {
 		name             string
 		change           func(*gatewayv1.Gateway)
-		disableTLS       bool
 		acceptedReason   gatewayv1.ListenerConditionReason
 		referencesStatus metav1.ConditionStatus
 		referencesReason gatewayv1.ListenerConditionReason
@@ -203,16 +202,6 @@ func TestListenerReferenceConditionsFollowValidationReason(t *testing.T) {
 			},
 			acceptedReason: gatewayv1.ListenerReasonInvalidRouteKinds, referencesStatus: metav1.ConditionFalse, referencesReason: gatewayv1.ListenerReasonInvalidRouteKinds,
 		},
-		{
-			name: "disabled HTTPS without references", disableTLS: true,
-			acceptedReason: gatewayv1.ListenerReasonUnsupportedProtocol, referencesStatus: metav1.ConditionTrue, referencesReason: gatewayv1.ListenerReasonResolvedRefs,
-		},
-		{
-			name: "disabled HTTPS with unevaluated references", disableTLS: true, change: func(g *gatewayv1.Gateway) {
-				g.Spec.Listeners[0].TLS.CertificateRefs = []gatewayv1.SecretObjectReference{{Name: "certificate"}}
-			},
-			acceptedReason: gatewayv1.ListenerReasonUnsupportedProtocol, referencesStatus: metav1.ConditionUnknown, referencesReason: gatewayv1.ListenerReasonPending,
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			current := gateway.DeepCopy()
@@ -221,7 +210,7 @@ func TestListenerReferenceConditionsFollowValidationReason(t *testing.T) {
 			}
 			accepted := metav1.Condition{Status: metav1.ConditionTrue}
 			model := gatewaymodel.GlobalGateway{}
-			resolveListeners(current, &model, &accepted, !tt.disableTLS)
+			resolveListeners(current, &model, &accepted)
 			listenerAccepted := meta.FindStatusCondition(current.Status.Listeners[0].Conditions, string(gatewayv1.ListenerConditionAccepted))
 			wantAccepted := metav1.ConditionFalse
 			if tt.acceptedReason == gatewayv1.ListenerReasonAccepted {
@@ -249,7 +238,6 @@ func TestListenerDefaultCertificateReflectsIntent(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		change      func(*gatewayv1.Listener)
-		disableTLS  bool
 		certificate bool
 		accepted    bool
 	}{
@@ -257,7 +245,6 @@ func TestListenerDefaultCertificateReflectsIntent(t *testing.T) {
 		{name: "unrelated validation failure", certificate: true, change: func(l *gatewayv1.Listener) {
 			l.AllowedRoutes = &gatewayv1.AllowedRoutes{Kinds: []gatewayv1.RouteGroupKind{{Kind: "TCPRoute"}}}
 		}},
-		{name: "HTTPS disabled", certificate: true, disableTLS: true},
 		{name: "missing option", change: func(l *gatewayv1.Listener) { l.TLS.Options = nil }},
 		{name: "false option", change: func(l *gatewayv1.Listener) {
 			l.TLS.Options[gatewayv1.AnnotationKey(origintls.DefaultCertificateOption)] = "false"
@@ -274,7 +261,7 @@ func TestListenerDefaultCertificateReflectsIntent(t *testing.T) {
 			}
 			accepted := metav1.Condition{Status: metav1.ConditionTrue}
 			model := gatewaymodel.GlobalGateway{}
-			resolveListeners(current, &model, &accepted, !tt.disableTLS)
+			resolveListeners(current, &model, &accepted)
 			if len(model.Listeners) != 1 || model.Listeners[0].DefaultCertificate != tt.certificate {
 				t.Errorf("certificate intent=%+v, want %t", model.Listeners, tt.certificate)
 			}
@@ -595,7 +582,6 @@ func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
 					c, gateway, route, r, provider = tlsControllerFixture(t, 1)
 				} else {
 					c, gateway, route, r, provider = httpControllerFixture(t)
-					r.EnableOriginTLS = true
 				}
 				request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 				if _, err := r.Reconcile(ctx, request); err != nil {
@@ -728,7 +714,6 @@ func TestPreparationReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if tt.http {
 				c, gateway, _, r, provider = httpControllerFixture(t)
-				r.EnableOriginTLS = true
 			}
 			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 				t.Fatal(err)
@@ -815,7 +800,6 @@ func TestWithdrawalRevalidationFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if tt.http {
 				c, gateway, _, r, provider = httpControllerFixture(t)
-				r.EnableOriginTLS = true
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(ctx, request); err != nil {
@@ -925,7 +909,6 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if tt.http {
 				c, gateway, _, r, provider = httpControllerFixture(t)
-				r.EnableOriginTLS = true
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(ctx, request); err != nil {
@@ -1077,12 +1060,11 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 }
 
 func TestMissingPostProviderModelPreservesUnrelatedResults(t *testing.T) {
-	for _, scenario := range []string{"HTTP", "TLS disabled", "provider pending", "provider failed", "different UID", "different generation"} {
+	for _, scenario := range []string{"HTTP", "provider pending", "provider failed", "different UID", "different generation"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if scenario == "HTTP" {
 				c, gateway, _, r, provider = httpControllerFixture(t)
-				r.EnableOriginTLS = true
 			}
 			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 				t.Fatal(err)
@@ -1091,8 +1073,6 @@ func TestMissingPostProviderModelPreservesUnrelatedResults(t *testing.T) {
 			staging := &gatewayStaging{uid: gateway.UID, generation: gateway.Generation, model: provider.model,
 				http: &provider.progress}
 			switch scenario {
-			case "TLS disabled":
-				r.EnableOriginTLS = false
 			case "provider pending":
 				staging.http.State = "Pending"
 			case "provider failed":

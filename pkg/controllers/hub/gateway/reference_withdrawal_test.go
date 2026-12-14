@@ -593,7 +593,7 @@ func TestGatewayAllDeniedReferencesDoNotAcquireOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: c, GraphStager: stager}
+	r := &Reconciler{Client: c, APIReader: c, GraphStager: stager}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +644,7 @@ func TestTLSInventoryErrorPreservesStagedReferenceDenial(t *testing.T) {
 		},
 	})
 	provider := &fakeHTTPProvisioner{}
-	r := &Reconciler{Client: c, APIReader: reader, EnableOriginTLS: true,
+	r := &Reconciler{Client: c, APIReader: reader,
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}
 	staging, err := r.stageGraph(context.Background(), gateway)
 	if !errors.Is(err, failure) || staging == nil || staging.denial == nil ||

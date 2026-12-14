@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,7 +105,6 @@ func TestCurrentOptions_UsesCommandLineConfiguration(t *testing.T) {
 		got.leaderElection != *enableLeaderElection ||
 		got.leaderElectionNamespace != *leaderElectionNamespace ||
 		got.enableAFD != *enableAFD ||
-		got.enableOriginTLS != *enableOriginTLS ||
 		got.cloudConfigFile != *cloudConfigFile ||
 		got.afdResourceGroup != *afdResourceGroup {
 		t.Errorf("currentOptions() = %#v, want values from command-line flags", got)
@@ -119,7 +117,6 @@ func TestFeatureFlagDefaults(t *testing.T) {
 		want string
 	}{
 		{name: "enable-afd", want: "false"},
-		{name: "enable-origin-tls", want: "true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,13 +166,12 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 		wantInitializations int
 	}{
 		{
-			name:              "default TLS is inactive without AFD",
-			options:           managerOptions{enableOriginTLS: true},
+			name:              "Gateway controllers are inactive without AFD",
 			wantManagerStarts: 1,
 		},
 		{
 			name:                "enabled TLS starts without reading CRD definitions",
-			options:             managerOptions{enableAFD: true, enableOriginTLS: true},
+			options:             managerOptions{enableAFD: true},
 			wantConfigLoads:     1,
 			wantManagerStarts:   1,
 			wantRegistrations:   1,
@@ -183,7 +179,7 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 		},
 		{
 			name:                "TLS policy informer failure stops startup",
-			options:             managerOptions{enableAFD: true, enableOriginTLS: true},
+			options:             managerOptions{enableAFD: true},
 			policyInformerError: errors.New("policy informer unavailable"),
 			wantError:           "policy informer unavailable",
 			wantConfigLoads:     1,
@@ -303,9 +299,6 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := &startupAPIReader{}
 			informerCache := newReadinessTestCache()
-			if tt.options.enableOriginTLS {
-				informerCache.informers[reflect.TypeOf(&gatewayv1.BackendTLSPolicy{})] = &readinessTestInformer{}
-			}
 			if tt.policyInformerError != nil {
 				informerCache.failKind = reflect.TypeOf(&gatewayv1.BackendTLSPolicy{})
 				informerCache.initError = tt.policyInformerError
@@ -374,10 +367,7 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 					}
 					return newScheme()
 				},
-				setupControllers: func(ctx context.Context, got ctrl.Manager, providers afdProviders, originTLS bool) error {
-					if originTLS != tt.options.enableOriginTLS {
-						t.Error("controller registration received a different origin TLS option")
-					}
+				setupControllers: func(ctx context.Context, got ctrl.Manager, providers afdProviders) error {
 					if got != manager {
 						t.Error("registered controllers on a different manager")
 					}
@@ -388,7 +378,7 @@ func TestRun_ManagesStartupLifecycle(t *testing.T) {
 					if tt.setupError != nil {
 						return tt.setupError
 					}
-					return registerGatewayCacheReadiness(ctx, got, originTLS)
+					return registerGatewayCacheReadiness(ctx, got)
 				},
 			}
 
@@ -520,28 +510,19 @@ func TestLoadAFDConfiguration_RejectsMissingSubscription(t *testing.T) {
 }
 
 func TestSetupControllers_RegistersWithoutContactingAPIServer(t *testing.T) {
-	for _, originTLS := range []bool{false, true} {
-		t.Run(fmt.Sprint(originTLS), func(t *testing.T) {
-			var policyVersions []string
-			if originTLS {
-				policyVersions = append(policyVersions, gatewayv1.SchemeGroupVersion.Version)
-			}
-			mgr := newReadinessTestManager(t, policyVersions...)
-			mgr.informers.informers[reflect.TypeOf(&gatewayv1.BackendTLSPolicy{})] = &readinessTestInformer{}
-			provider := &managerProfileCleaner{}
-			if err := setupControllers(context.Background(), mgr, afdProviders{cleanup: provider, observer: provider, provisioner: provider}, originTLS); err != nil {
-				t.Fatalf("register runtime controllers: %v", err)
-			}
-			if mgr.check == nil || mgr.checkName != gatewayCacheReadinessCheck {
-				t.Fatal("enabled setup did not register Gateway cache readiness")
-			}
-			if mgr.recorderName != "gateway" {
-				t.Fatalf("Gateway event recorder = %q, want gateway", mgr.recorderName)
-			}
-			if provider.calls != 0 {
-				t.Fatalf("controller/cache initialization made %d Azure calls", provider.calls)
-			}
-		})
+	mgr := newReadinessTestManager(t, gatewayv1.SchemeGroupVersion.Version)
+	provider := &managerProfileCleaner{}
+	if err := setupControllers(context.Background(), mgr, afdProviders{cleanup: provider, observer: provider, provisioner: provider}); err != nil {
+		t.Fatalf("register runtime controllers: %v", err)
+	}
+	if mgr.check == nil || mgr.checkName != gatewayCacheReadinessCheck {
+		t.Fatal("enabled setup did not register Gateway cache readiness")
+	}
+	if mgr.recorderName != "gateway" {
+		t.Fatalf("Gateway event recorder = %q, want gateway", mgr.recorderName)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("controller/cache initialization made %d Azure calls", provider.calls)
 	}
 }
 
@@ -554,7 +535,7 @@ func TestSetupControllersRequiresServedV1PolicyAPI(t *testing.T) {
 			}
 			mgr := newReadinessTestManager(t, versions...)
 			provider := &managerProfileCleaner{}
-			err := setupControllers(context.Background(), mgr, afdProviders{cleanup: provider, observer: provider, provisioner: provider}, true)
+			err := setupControllers(context.Background(), mgr, afdProviders{cleanup: provider, observer: provider, provisioner: provider})
 			if !meta.IsNoMatchError(err) || mgr.check != nil || provider.calls != 0 {
 				t.Fatalf("unavailable v1 policy API bypassed setup: err=%v check=%t Azure calls=%d", err, mgr.check != nil, provider.calls)
 			}
@@ -725,10 +706,10 @@ func TestCleanupInitializationRejectsMissingDependencies(t *testing.T) {
 			return err
 		}},
 		{"missing cleanup provider", func() error {
-			return setupControllers(context.Background(), nil, afdProviders{}, false)
+			return setupControllers(context.Background(), nil, afdProviders{})
 		}},
 		{"missing observer", func() error {
-			return setupControllers(context.Background(), nil, afdProviders{cleanup: &managerProfileCleaner{}}, false)
+			return setupControllers(context.Background(), nil, afdProviders{cleanup: &managerProfileCleaner{}})
 		}},
 	}
 	for _, tt := range tests {

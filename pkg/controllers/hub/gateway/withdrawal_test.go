@@ -111,11 +111,16 @@ func TestGatewaySuspensionRejectsUnconfirmedWithdrawal(t *testing.T) {
 				if err := c.Create(ctx, route); err != nil {
 					t.Fatal(err)
 				}
-				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				routeReads := 0
+				r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 						if routes, ok := list.(*gatewayv1.HTTPRouteList); ok {
-							routes.Items = nil
-							return nil
+							routeReads++
+							// Denial scan and initial resolution see withdrawal, final validation does not.
+							if routeReads <= 2 {
+								routes.Items = nil
+								return nil
+							}
 						}
 						return cl.List(ctx, list, opts...)
 					},
@@ -211,7 +216,7 @@ func TestGatewaySuspensionSkipsTransientResolutionFailure(t *testing.T) {
 		},
 	})
 	stager := &fakeGraphStager{}
-	r := &Reconciler{Client: reader, APIReader: c, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
+	r := &Reconciler{Client: c, APIReader: reader, ProfileCleanup: &fakeProfileCleaner{}, GraphStager: stager}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 	if !errors.Is(err, failure) || stager.suspensions != 0 || stager.calls != 0 {
 		t.Fatalf("transient lookup failure was treated as withdrawal: %v, provider=%#v", err, stager)

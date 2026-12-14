@@ -79,23 +79,8 @@ func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gatewa
 		})
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&gatewayv1.Gateway{}, &gatewayv1.HTTPRoute{}, &gatewayv1.GatewayClass{}, &gatewayv1.BackendTLSPolicy{}, &fleetnetv1alpha1.ServiceImport{}, &fleetnetv1alpha1.InternalServiceExport{}).
-		WithIndex(&gatewayv1.Gateway{}, gatewayresolver.GatewayClassField, func(o client.Object) []string { return []string{string(o.(*gatewayv1.Gateway).Spec.GatewayClassName)} }).
-		WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteGatewayField, func(o client.Object) []string {
-			route := o.(*gatewayv1.HTTPRoute)
-			var keys []string
-			for _, parent := range route.Spec.ParentRefs {
-				if key, recognized := gatewayresolver.GatewayParentKey(route.Namespace, parent); recognized {
-					keys = append(keys, key.Namespace+"/"+key.Name)
-				}
-			}
-			return keys
-		}).
-		WithIndex(&gatewayv1.HTTPRoute{}, gatewayresolver.HTTPRouteServiceImportField, func(client.Object) []string { return []string{"store/api"} }).
-		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, gatewayresolver.ExportServiceField, func(o client.Object) []string {
-			return []string{o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName}
-		})
-	if err := gatewayresolver.SetupTLSPolicyIndexes(context.Background(), fixtureFieldIndexer{builder: builder}); err != nil {
+		WithStatusSubresource(&gatewayv1.Gateway{}, &gatewayv1.HTTPRoute{}, &gatewayv1.GatewayClass{}, &gatewayv1.BackendTLSPolicy{}, &fleetnetv1alpha1.ServiceImport{}, &fleetnetv1alpha1.InternalServiceExport{})
+	if err := gatewayresolver.SetupIndexes(context.Background(), fixtureFieldIndexer{builder: builder}); err != nil {
 		t.Fatal(err)
 	}
 	c := builder.Build()
@@ -105,7 +90,7 @@ func gatewayFixture(t *testing.T, members int) (client.Client, *gatewayv1.Gatewa
 func TestGatewayPrivateDiscoveryAndRouteRemoval(t *testing.T) {
 	ctx := context.Background()
 	c, gateway, route, _ := gatewayFixture(t, 1)
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: c, APIReader: c}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 	if _, err := r.Reconcile(ctx, request); err != nil {
 		t.Fatal(err)
@@ -156,7 +141,7 @@ func TestGatewayRunsBackendCapacityPreflight(t *testing.T) {
 	for _, members := range []int{40, 41} {
 		t.Run(fmt.Sprint(members), func(t *testing.T) {
 			c, gateway, _, _ := gatewayFixture(t, members)
-			r := &Reconciler{Client: c}
+			r := &Reconciler{Client: c, APIReader: c}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(context.Background(), request); err != nil {
 				t.Fatal(err)
@@ -216,7 +201,7 @@ func TestGatewayPreflightsSharedPrivateLinkPorts(t *testing.T) {
 			if err := c.Update(ctx, route); err != nil {
 				t.Fatal(err)
 			}
-			r := &Reconciler{Client: c}
+			r := &Reconciler{Client: c, APIReader: c}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(ctx, request); err != nil {
 				t.Fatal(err)
@@ -275,7 +260,7 @@ func TestGatewayDoesNotIgnoreDeclaredWAFProtection(t *testing.T) {
 	if err := c.Update(ctx, gateway); err != nil {
 		t.Fatal(err)
 	}
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: c, APIReader: c}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 	if _, err := r.Reconcile(ctx, request); err != nil {
 		t.Fatal(err)

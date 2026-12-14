@@ -63,8 +63,8 @@ Set `afdOnly=true` to skip non-AFD jobs; it defaults to `false`.
 TLS capability and the installed-controller `afd-private-https-proof` are
 required in AFD jobs. There is no pipeline TLS opt-out parameter; non-AFD
 scenarios remain unchanged. AFD jobs require the approved origin hostname and
-certificate inputs below. Local HTTP-only testing remains supported through
-the shell and chart overrides documented below.
+certificate inputs below. Local HTTP-only proof remains supported through
+the proof selector documented below, without disabling controller TLS support.
 
 Set the **non-secret** run parameters `azureSubscriptionId` to the approved test
 subscription and `originTLSHostname` to the approved precise DNS SAN on the pinned
@@ -601,9 +601,9 @@ assertions. Its live execution remains deferred.
 #### Installed-controller private HTTPS proof (prepared, not live-verified)
 
 AFD E2E runs select HTTPS by default, using the `afd-private-https-proof` label.
-`ENABLE_ORIGIN_TLS` defaults to `ENABLE_AZURE_FRONT_DOOR`, and
-`ENABLE_AFD_PRIVATE_HTTPS_PROOF` defaults to that TLS capability. Explicitly
-disable both for HTTP-only testing, as shown below. Non-AFD runs remain off.
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF` defaults to `ENABLE_AZURE_FRONT_DOOR`.
+Set it to `false` for HTTP-only proof, as shown below. The hub still supports
+both protocols and requires the policy API. Non-AFD runs remain off.
 See the [certificate fixture interface](https-origins-certificates.md#executable-fixture-interface)
 for protected certificate-file inputs, member TLS Secret delivery, required
 candidate images, CRD-first setup and
@@ -624,8 +624,8 @@ The scenario does not install a controller, call the provisioning methods itself
 or edit generated ServiceImports. Only explicitly admitted E2E automation
 approves its exact correlated Private Link requests.
 
-For the **HTTP full-suite workflow**, explicitly opt out of the default TLS
-capability and HTTPS proof. For the default HTTPS workflow, use the
+For the **HTTP full-suite workflow**, explicitly opt out of HTTPS proof without
+changing controller capability. For the default HTTPS workflow, use the
 [certificate runbook](https-origins-certificates.md#executable-fixture-interface)
 instead; approved hostname/certificate inputs and its secure wrapper are required.
 
@@ -635,7 +635,6 @@ export AZURE_RESOURCE_GROUP=<AUTHORIZED-E2E-RESOURCE-GROUP>
 export AZURE_NETWORK_SETTING=shared-vnet
 export ENABLE_TRAFFIC_MANAGER=false
 export ENABLE_AZURE_FRONT_DOOR=true
-export ENABLE_ORIGIN_TLS=false
 export ENABLE_AFD_PRIVATE_HTTPS_PROOF=false
 
 make e2e-setup
@@ -649,10 +648,9 @@ and installs the hub Gateway controller using the actual AKS kubelet identities.
 It grants member identities Reader on their own node resource groups and the hub
 identity CDN Profile Contributor on the test resource group. The public opt-in
 also enables the existing Gateway scenarios and the private HTTP proof; ATM
-remains independent. The explicit TLS opt-out avoids the standard policy CRD
-and certificate requirements for this HTTP-only test. To run HTTP tests while
-retaining default TLS support, set only `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false`;
-the hub policy CRD is then still required. Only shared-vnet and the default hub/member cluster names
+remains independent. HTTP proof avoids HTTPS certificate fixtures, but the
+installer still installs the standard hub policy CRD and the controller retains
+its policy indexes, watches and readiness requirements. Only shared-vnet and the default hub/member cluster names
 are supported by this proof.
 
 Setup also verifies both member AKS identities and their node resource groups'

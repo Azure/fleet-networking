@@ -140,13 +140,10 @@ func TestTLSBackendPreservesPrivateOriginValidation(t *testing.T) {
 	}
 }
 
-func TestHTTPSListenerRequiresExplicitBothHopCapability(t *testing.T) {
+func TestHTTPSListenerRequiresExplicitDefaultCertificate(t *testing.T) {
 	valid := gatewayv1.Listener{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
 		TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate),
 			Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{gatewayv1.AnnotationKey(origintls.DefaultCertificateOption): "true"}}}
-	if err := ValidateListener(valid, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{valid}}); err == nil {
-		t.Fatal("TLS enabled by default")
-	}
 	for _, change := range []func(*gatewayv1.Listener){
 		func(l *gatewayv1.Listener) { l.TLS = nil },
 		func(l *gatewayv1.Listener) { l.Port = 80 },
@@ -159,7 +156,7 @@ func TestHTTPSListenerRequiresExplicitBothHopCapability(t *testing.T) {
 	} {
 		listener := *valid.DeepCopy()
 		change(&listener)
-		if err := ValidateListener(listener, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{listener}}, true); err == nil {
+		if err := ValidateListener(listener, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{listener}}); err == nil {
 			t.Fatalf("unsupported listener accepted: %+v", listener)
 		}
 	}
@@ -171,11 +168,11 @@ func TestHTTPSListenerRequiresExplicitBothHopCapability(t *testing.T) {
 		}}}},
 		{Backend: &gatewayv1.GatewayBackendTLS{ClientCertificateRef: &gatewayv1.SecretObjectReference{Name: "client-cert"}}},
 	} {
-		if err := ValidateListener(valid, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{valid}, TLS: tls}, true); err == nil {
+		if err := ValidateListener(valid, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{valid}, TLS: tls}); err == nil {
 			t.Fatalf("unsupported Gateway TLS accepted: %+v", tls)
 		}
 	}
-	if err := ValidateListener(valid, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{valid}}, true); err != nil {
+	if err := ValidateListener(valid, gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{valid}}); err != nil {
 		t.Fatal(err)
 	}
 }

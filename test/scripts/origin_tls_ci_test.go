@@ -57,7 +57,6 @@ func TestHTTPSMemberSetupDoesNotProvisionServingIdentity(t *testing.T) {
 			afdTestEnvironment(t)
 			t.Setenv("ENABLE_AZURE_FRONT_DOOR", enabled)
 			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", proof)
-			t.Setenv("ENABLE_ORIGIN_TLS", "")
 			for key, value := range httpsSecretEnvironment() {
 				t.Setenv(key, value)
 			}
@@ -118,7 +117,6 @@ func TestHTTPSProfileCleanupNamespaceAndHubOwnership(t *testing.T) {
 			afdTestEnvironment(t)
 			t.Setenv("ENABLE_AZURE_FRONT_DOOR", enabled)
 			t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", tt.proof)
-			t.Setenv("ENABLE_ORIGIN_TLS", "")
 			for key, value := range httpsSecretEnvironment() {
 				t.Setenv(key, value)
 			}

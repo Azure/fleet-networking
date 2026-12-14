@@ -43,8 +43,8 @@ func (e *ResolutionError) Error() string {
 // backend on failure. The caller must enforce ReferenceGrant authorization before
 // invoking Resolve for a cross-namespace reference.
 func Resolve(routeNamespace string, ref gatewayv1.HTTPBackendRef, service *fleetnetv1alpha1.ServiceImport,
-	exports []fleetnetv1alpha1.InternalServiceExport, originTLS ...bool) (gatewaymodel.Backend, error) {
-	secure := len(originTLS) != 0 && originTLS[0]
+	exports []fleetnetv1alpha1.InternalServiceExport, https ...bool) (gatewaymodel.Backend, error) {
+	secure := len(https) != 0 && https[0]
 	backend, err := resolveBackendReference(routeNamespace, ref, service, secure)
 	if err != nil {
 		return gatewaymodel.Backend{}, err
@@ -142,7 +142,7 @@ func validateTLSInventory(namespace string, service *fleetnetv1alpha1.ServiceImp
 	return nil
 }
 
-func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.ServicePort, originTLS ...bool) error {
+func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.ServicePort, https ...bool) error {
 	if number == nil || *number < 1 || *number > 65535 {
 		return newResolutionError("PortNotFound", false, "a valid ServiceImport backend port is required")
 	}
@@ -165,7 +165,7 @@ func validateHTTPPort(number *gatewayv1.PortNumber, ports []fleetnetv1alpha1.Ser
 	if !exists {
 		return newResolutionError("PortNotFound", false, "ServiceImport has no port %d", *number)
 	}
-	secure := len(originTLS) != 0 && originTLS[0]
+	secure := len(https) != 0 && https[0]
 	if secure && (selected == nil || ptr.Deref(selected.AppProtocol, "") != "https") {
 		return newResolutionError("UnsupportedProtocol", false, "HTTPS requires an explicit https appProtocol on the selected TCP Service port")
 	}

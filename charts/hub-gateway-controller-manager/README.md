@@ -19,7 +19,7 @@ broader future contract shown in some configuration examples.
 | Area | Current limitation |
 |---|---|
 | Listeners | Exactly one listener per Gateway |
-| Protocol and port | Explicit HTTP/80 or HTTPS/443 listener; TLS capability defaults on with AFD and requires the hub policy CRD below |
+| Protocol and port | Explicit HTTP/80 or HTTPS/443 listener; every AFD-enabled hub requires the policy CRD below |
 | Hostnames | No listener or HTTPRoute hostname restrictions; uses the default AFD endpoint domain, not custom domains |
 | Path matching | Only `PathPrefix: /` (including the default match); no Exact or non-root paths |
 | Other matching | No header, query-parameter or method matching |
@@ -88,8 +88,8 @@ Before enabling AFD, the platform operator must:
 
 1. Install Gateway API v1.4.0 **standard CRDs**, including BackendTLSPolicy
    `v1`, and the current Fleet networking CRDs on the hub, including the
-   updated InternalServiceExport private-origin schema. For an explicitly
-   TLS-disabled HTTP-only installation, the BackendTLSPolicy CRD may be omitted.
+   updated InternalServiceExport private-origin schema. HTTP-only test hubs
+   also require BackendTLSPolicy; listener protocol does not gate the policy API.
 2. Provision the AFD resource group and an identity supported by the existing
    Azure cloud-config authentication path. Provide its subscription/authentication
    configuration in an existing Secret in `fleetSystemNamespace`. The chart never
@@ -156,7 +156,6 @@ custom domains or certificate management.
 |---|---|---|
 | `fleetSystemNamespace` | `fleet-system` | Namespace for controller workloads, identities and configuration Secret |
 | `afd.enabled` | `false` | Explicitly enable Gateway/Fleet controllers and cluster RBAC |
-| `enableOriginTLS` | `true` | Support HTTPS when AFD is enabled; requires preinstalled hub policy CRD. Set `false` for HTTP-only testing |
 | `afd.resourceGroup` | Empty | Required when enabled |
 | `afd.cloudConfigSecret.name` | Empty | Existing Secret in `fleetSystemNamespace`; required when enabled |
 | `afd.cloudConfigSecret.key` | `azure.json` | Selected configuration key; required when enabled |
@@ -197,11 +196,11 @@ dataplane readiness.
 
 ## Opt-in HTTPS installation and upgrade
 
-`enableOriginTLS` and the binary flag `--enable-origin-tls` default to `true`.
-They are inactive while AFD is disabled; `afd.enabled` / `--enable-afd` still
-default to `false`. AFD-enabled installations therefore need the standard
-hub policy CRD even if their current listeners are HTTP, unless TLS is explicitly
-disabled. TLS capability does not convert an HTTP listener into HTTPS.
+HTTP and HTTPS are both supported whenever AFD is enabled; there is no separate
+TLS capability flag. `afd.enabled` / `--enable-afd` still default to `false`.
+Every AFD-enabled installation needs the standard hub policy CRD, even if its
+current listeners are HTTP. Supporting TLS does not convert HTTP listeners into
+HTTPS.
 The feature operates in the hub control plane; public MCS APIs remain unchanged.
 
 Upgrade in this order:
@@ -225,10 +224,10 @@ Upgrade in this order:
 2. Keep member `enablePrivateLinkOriginDiscovery=true`. Members need no
    BackendTLSPolicy CRD, TLS controller flag, policy RBAC or hub-schema reads.
    Application owners configure HTTPS serving and certificates independently.
-3. Enable `afd.enabled=true`; TLS capability is on by default. If an earlier
-   release explicitly saved `enableOriginTLS=false`, override it with
-   `--set enableOriginTLS=true`. Preserve existing image, resource-group and
-   cloud-config settings when upgrading.
+3. Enable `afd.enabled=true`. Remove the retired `enableOriginTLS` value and
+   `--enable-origin-tls` argument from saved configuration; there is no HTTP-only
+   controller mode without the policy API. Preserve existing image,
+   resource-group and cloud-config settings when upgrading.
 
 4. Have the hub operator create a same-namespace BackendTLSPolicy targeting the
    Fleet ServiceImport, with one shared precise hostname and `System` trust.
@@ -247,35 +246,22 @@ specs. It adds no Secret API or Azure Key Vault permissions.
 Certificate/identity provisioning and any required external permissions remain
 platform responsibilities.
 
-Before disabling TLS or downgrading the hub, withdraw HTTPS Gateways/routes
-while the TLS-enabled controller is running and **observe owned HTTPS cleanup**;
-do not simply flip the feature off with HTTPS resources still active.
-Then disable the hub option. Remove operator policies or the policy CRD
+Before disabling AFD reconciliation or downgrading the hub, withdraw
+Gateways/routes while the controller is running and **observe owned cleanup**.
+Remove operator policies or the policy CRD
 only after no remaining consumers need them. There is no member TLS option,
 exported TLS envelope or freshness heartbeat. Existing HTTP reconciliation
 remains unaffected.
 
-### Disable TLS for HTTP-only testing
+### HTTP-only testing
 
-For a fresh HTTP-only test installation, add `--set enableOriginTLS=false` to
-the enabled Helm installation command above. For an existing test release,
-preserve its image, cloud configuration and AFD settings:
-
-```bash
-helm upgrade hub-gateway ./charts/hub-gateway-controller-manager \
-  --namespace fleet-system --reuse-values --set enableOriginTLS=false
-```
-
-The binary equivalent is `--enable-afd=true --enable-origin-tls=false`, alongside
-the existing cloud-config and resource-group arguments. Explicit opt-out removes
-the BackendTLSPolicy informer/watch, its readiness requirement and chart policy
-RBAC; HTTPS listeners are rejected, not downgraded to HTTP.
-
-**Disabling the capability is not a withdrawal operation.** Before disabling it
-on a controller with active HTTPS resources, remove HTTPS routing while TLS is
-still enabled and observe owned cleanup as described above. Re-enable with
-`--set enableOriginTLS=true` / `--enable-origin-tls=true` after installing the
-required hub CRD. Do not remove a shared CRD while other consumers need it.
+Use HTTP/80 listeners and HTTP-serving origins on the same controller.
+For standalone E2E runs, set `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` to select
+HTTP proof without HTTPS certificate fixtures. The hub still requires the
+BackendTLSPolicy API, indexes, informer readiness and policy RBAC.
+See [HTTP and HTTPS test selection](../../docs/howtos/gateway-api-afd-configuration.md#http-and-https-support-and-test-selection).
+AFD CI continues to require HTTPS proof. Do not remove a shared policy CRD
+while an AFD-enabled controller or another consumer needs it.
 
 ## Origin-observation diagnostics
 

@@ -137,7 +137,7 @@ func (r *recordingFieldIndexer) IndexField(_ context.Context, _ client.Object, f
 }
 
 func TestSetupIndexes(t *testing.T) {
-	fields := []string{GatewayClassField, HTTPRouteGatewayField, HTTPRouteServiceImportField, HTTPRouteBackendNamespaceField, ExportServiceField}
+	fields := []string{GatewayClassField, HTTPRouteGatewayField, HTTPRouteServiceImportField, HTTPRouteBackendNamespaceField, ExportServiceField, TLSPolicyTargetField, TLSPolicyAncestorField}
 	for _, fail := range append([]string{""}, fields...) {
 		t.Run("failure="+fail, func(t *testing.T) {
 			expectedErr := errors.New("index setup failed")
@@ -191,19 +191,6 @@ func TestTLSPolicyIndexesScopeTargetsAndOwnedAncestors(t *testing.T) {
 	}
 	if got := tlsPolicyAncestorIndex(policy); !reflect.DeepEqual(got, []string{"gateways/remote", "store/local"}) {
 		t.Fatalf("policy ancestor index includes foreign/invalid or duplicate ancestors: %v", got)
-	}
-}
-
-func TestSetupTLSPolicyIndexesStopsOnFailure(t *testing.T) {
-	for _, field := range []string{TLSPolicyTargetField, TLSPolicyAncestorField} {
-		t.Run(field, func(t *testing.T) {
-			expectedErr := errors.New("TLS index setup failed")
-			indexer := &recordingFieldIndexer{fail: field, err: expectedErr}
-			if err := SetupTLSPolicyIndexes(context.Background(), indexer); !errors.Is(err, expectedErr) ||
-				indexer.fields[len(indexer.fields)-1] != field {
-				t.Fatalf("TLS index failure was not propagated: fields=%v err=%v", indexer.fields, err)
-			}
-		})
 	}
 }
 

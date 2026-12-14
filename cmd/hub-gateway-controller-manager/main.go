@@ -43,7 +43,6 @@ var (
 	leaderElectionNamespace = flag.String("leader-election-namespace", "fleet-system", "The namespace used for leader election.")
 
 	enableAFD        = flag.Bool("enable-afd", false, "Enable Gateway API reconciliation and AFD Premium private HTTP provisioning, observation and owned cleanup; enabling performs Azure writes.")
-	enableOriginTLS  = flag.Bool("enable-origin-tls", true, "Enable HTTPS origin reconciliation when AFD is enabled; requires installed TLS CRDs. Set false for HTTP-only operation.")
 	cloudConfigFile  = flag.String("cloud-config", "/etc/kubernetes/provider/azure.json", "The Azure cloud configuration file.")
 	afdResourceGroup = flag.String("afd-resource-group", "", "The resource group in which the controller manages Azure Front Door resources.")
 )
@@ -73,7 +72,6 @@ func currentOptions() managerOptions {
 		leaderElection:          *enableLeaderElection,
 		leaderElectionNamespace: *leaderElectionNamespace,
 		enableAFD:               *enableAFD,
-		enableOriginTLS:         *enableOriginTLS,
 		cloudConfigFile:         *cloudConfigFile,
 		afdResourceGroup:        *afdResourceGroup,
 	}
@@ -85,7 +83,6 @@ type managerOptions struct {
 	leaderElection          bool
 	leaderElectionNamespace string
 	enableAFD               bool
-	enableOriginTLS         bool
 	cloudConfigFile         string
 	afdResourceGroup        string
 }
@@ -97,7 +94,7 @@ type dependencies struct {
 	loadAFDConfig    func(string, string) (*azure.CloudConfig, error)
 	newScheme        func() (*runtime.Scheme, error)
 	newAFDProviders  func(*azure.CloudConfig, string) (afdProviders, error)
-	setupControllers func(context.Context, ctrl.Manager, afdProviders, bool) error
+	setupControllers func(context.Context, ctrl.Manager, afdProviders) error
 }
 
 func productionDependencies() dependencies {
@@ -153,11 +150,10 @@ func run(options managerOptions, deps dependencies) error {
 
 	ctx := deps.signalHandler()
 	if options.enableAFD {
-		if err := deps.setupControllers(ctx, mgr, providers, options.enableOriginTLS); err != nil {
+		if err := deps.setupControllers(ctx, mgr, providers); err != nil {
 			return fmt.Errorf("register Gateway controllers: %w", err)
 		}
-		klog.InfoS("Gateway private HTTP reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous",
-			"originTLSEnabled", options.enableOriginTLS)
+		klog.InfoS("Gateway private HTTP/HTTPS reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous")
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -174,7 +170,7 @@ func run(options managerOptions, deps dependencies) error {
 	return nil
 }
 
-func setupControllers(ctx context.Context, mgr ctrl.Manager, providers afdProviders, originTLS bool) error {
+func setupControllers(ctx context.Context, mgr ctrl.Manager, providers afdProviders) error {
 	if err := providers.validate(); err != nil {
 		return err
 	}
@@ -191,16 +187,15 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, providers afdProvid
 			OriginObserver:  providers.observer,
 			HTTPProvisioner: providers.provisioner,
 			Recorder:        mgr.GetEventRecorder("gateway"),
-			EnableOriginTLS: originTLS,
 		}).SetupWithManager},
-		{"HTTPRoute", (&httproute.Reconciler{Client: mgr.GetClient(), EnableOriginTLS: originTLS}).SetupWithManager},
+		{"HTTPRoute", (&httproute.Reconciler{Client: mgr.GetClient()}).SetupWithManager},
 	}
 	for _, controller := range controllers {
 		if err := controller.setup(mgr); err != nil {
 			return fmt.Errorf("register %s reconciler: %w", controller.name, err)
 		}
 	}
-	return registerGatewayCacheReadiness(ctx, mgr, originTLS)
+	return registerGatewayCacheReadiness(ctx, mgr)
 }
 
 func newScheme() (*runtime.Scheme, error) {
