@@ -28,3 +28,12 @@ Validation (Go 1.26.10, offline; all passed):
 - `bash -n test/scripts/install-afd.sh`, Helm lint, doc links, example YAML, `git diff --check`
 
 RP !18159676 follow-up: stop supplying the Fleet-managed group via flag/chart, consume the updated image and chart, document the customer annotation, and test deployment without a group setting. A customer-selected group must already exist in the configured subscription and the controller identity needs appropriate access. No legacy migration was requested; private endpoint approval remains with the authorized PLS owner. No Azure RBAC, provisioning, or data-plane behavior was verified live.
+
+## 2026-12-15 rebase onto main
+
+- [x] Rebase #468 onto `19d2f40`, preserving main's TLS support, startup assertion helper, and uncached withdrawal reader.
+- [x] Supply the configured subscription in the new TLS and reference-withdrawal unit fixtures; annotate the HTTPS envtest and live-proof Gateways with their AFD resource group and retain that group in the live-proof owner.
+- [x] Run affected manager, annotations, Gateway (including Kubernetes 1.35.0 envtest), model, resolver, provider, and script package tests with Go 1.26.10.
+- [x] Run Helm tests with `HELM_NO_PLUGINS=1` to avoid an incompatible user-installed plugin; compile E2E tests with `go test -tags=e2e -run '^$' ./test/e2e`.
+
+The initial test run exposed missing TLS fixture scope fields after the rebase; the updated suites pass. No live Azure operations were performed.

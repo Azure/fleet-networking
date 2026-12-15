@@ -30,6 +30,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/origintls"
 	"go.goms.io/fleet-networking/pkg/common/uniquename"
@@ -68,7 +69,9 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		DeferCleanup(func(ctx SpecContext) {
 			Expect(client.IgnoreNotFound(hubCluster.Client().Delete(ctx, class))).To(Succeed())
 		}, NodeTimeout(time.Minute))
-		gateway := framework.Gateway(service.Namespace, "private-https", class.Name, "", nil)
+		gateway := framework.Gateway(service.Namespace, "private-https", class.Name, "", map[string]string{
+			annotations.AFDResourceGroupAnnotation: scope.ResourceGroup,
+		})
 		gateway.Spec.Listeners = []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
 			TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
 				gatewayv1.AnnotationKey(origintls.DefaultCertificateOption): "true",
@@ -76,7 +79,8 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		Expect(hubCluster.Client().Create(ctx, gateway)).To(Succeed())
 		var identity corev1.Namespace
 		Expect(hubCluster.Client().Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &identity)).To(Succeed())
-		owner := frontdoor.GatewayOwner{HubUID: string(identity.UID), Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
+		owner := frontdoor.GatewayOwner{HubUID: string(identity.UID), Namespace: gateway.Namespace,
+			Name: gateway.Name, UID: string(gateway.UID), ResourceGroup: scope.ResourceGroup}
 		roots, err := frontdoor.BuildRootRequests(scope, owner)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func(ctx SpecContext) { cleanupPrivateHTTPGateway(ctx, gateway, scope, owner, roots, profiles) }, NodeTimeout(privateHTTPCleanupNodeTimeout))
