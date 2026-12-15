@@ -162,7 +162,8 @@ func (p *BackendProvisioner) observeRoots(ctx context.Context, owner GatewayOwne
 	}
 	ready, err := profileReadyForChildren(profile.Profile)
 	if err != nil || !ready {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		// Retain the owned profile so HTTPS can isolate an endpoint despite unready roots.
+		return profile.Profile, armcdn.AFDEndpoint{}, false, err
 	}
 	if err := ctx.Err(); err != nil {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
@@ -312,7 +313,7 @@ func (p *BackendProvisioner) ensureOrigin(ctx context.Context, roots RootRequest
 	if !matchesPrivateOrigin(desired, actual.Properties) {
 		properties := request.Parameters.Properties
 		parameters := armcdn.AFDOriginUpdateParameters{Properties: &armcdn.AFDOriginUpdatePropertiesParameters{
-			HostName: properties.HostName, HTTPPort: properties.HTTPPort, Weight: properties.Weight,
+			HostName: properties.HostName, HTTPPort: properties.HTTPPort, HTTPSPort: properties.HTTPSPort, Weight: properties.Weight,
 			Priority: properties.Priority, EnabledState: properties.EnabledState,
 			EnforceCertificateNameCheck: properties.EnforceCertificateNameCheck, SharedPrivateLinkResource: properties.SharedPrivateLinkResource,
 		}}

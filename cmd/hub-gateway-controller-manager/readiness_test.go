@@ -63,7 +63,7 @@ func TestGatewayCacheReadiness(t *testing.T) {
 				t.Fatal("enabled setup did not register a cache-readiness check")
 			}
 			if len(mgr.informers.requests) != len(requiredReadinessObjects()) {
-				t.Fatalf("informer requests = %v, want each of the seven required kinds", mgr.informers.requests)
+				t.Fatalf("informer requests = %v, want each required kind", mgr.informers.requests)
 			}
 			for _, object := range requiredReadinessObjects() {
 				if mgr.informers.requests[reflect.TypeOf(object)] != 1 {
@@ -173,6 +173,7 @@ func requiredReadinessObjects() []client.Object {
 		&gatewayv1.GatewayClass{},
 		&gatewayv1.Gateway{},
 		&gatewayv1.HTTPRoute{},
+		&gatewayv1.BackendTLSPolicy{},
 		&gatewayv1beta1.ReferenceGrant{},
 		&fleetnetv1alpha1.ServiceImport{},
 		&fleetnetv1alpha1.InternalServiceExport{},
@@ -180,9 +181,9 @@ func requiredReadinessObjects() []client.Object {
 	}
 }
 
-func newReadinessTestManager(t *testing.T) *readinessTestManager {
+func newReadinessTestManager(t *testing.T, policyVersions ...string) *readinessTestManager {
 	t.Helper()
-	return &readinessTestManager{Manager: newTestGatewayManager(t), informers: newReadinessTestCache()}
+	return &readinessTestManager{Manager: newTestGatewayManager(t, policyVersions...), informers: newReadinessTestCache()}
 }
 
 func newReadinessTestCache() *readinessTestCache {

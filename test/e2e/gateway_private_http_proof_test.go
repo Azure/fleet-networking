@@ -180,11 +180,11 @@ func validatePrivateHTTPBlocked(reply privateHTTPReply, proofID string) error {
 	return nil
 }
 
-type privateHTTPBlockWindow struct {
+type privateHTTPStabilityWindow struct {
 	since time.Time
 }
 
-func (window *privateHTTPBlockWindow) observe(now time.Time, err error) error {
+func (window *privateHTTPStabilityWindow) observe(now time.Time, err error) error {
 	if err != nil {
 		window.since = time.Time{}
 		return err
@@ -194,7 +194,7 @@ func (window *privateHTTPBlockWindow) observe(now time.Time, err error) error {
 	}
 	elapsed := now.Sub(window.since)
 	if elapsed < time.Minute {
-		return fmt.Errorf("affirmative AFD withdrawal observed for %s; require one uninterrupted minute", elapsed)
+		return fmt.Errorf("verified AFD state observed for %s; require one uninterrupted minute", elapsed)
 	}
 	return nil
 }

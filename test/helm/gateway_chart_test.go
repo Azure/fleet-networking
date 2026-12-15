@@ -167,6 +167,8 @@ func TestGatewayChartEnabled(t *testing.T) {
 				"gateway.networking.k8s.io/gateways/finalizers":       {verbUpdate},
 				"networking.fleet.azure.com/serviceimports":           {verbGet, verbList, verbWatch},
 				"networking.fleet.azure.com/internalserviceexports":   {verbGet, verbList, verbWatch},
+				"gateway.networking.k8s.io/backendtlspolicies":        {verbGet, verbList, verbWatch},
+				"gateway.networking.k8s.io/backendtlspolicies/status": {verbGet, verbUpdate, verbPatch},
 				"/namespaces":          {verbGet, verbList, verbWatch},
 				"/events":              {verbCreate, verbPatch},
 				"events.k8s.io/events": {verbCreate, verbPatch},

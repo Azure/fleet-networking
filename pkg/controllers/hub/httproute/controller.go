@@ -128,7 +128,8 @@ func (r *Reconciler) resolve(ctx context.Context, route *gatewayv1.HTTPRoute, ga
 		}
 	}
 	// Reference validity is independent of supported routing intent and origin readiness.
-	resolved, err := r.resolveReferences(ctx, route)
+	secure := len(gateway.Spec.Listeners) == 1 && gateway.Spec.Listeners[0].Protocol == gatewayv1.HTTPSProtocolType
+	resolved, err := r.resolveReferences(ctx, route, secure)
 	if err != nil {
 		return err
 	}
@@ -137,7 +138,7 @@ func (r *Reconciler) resolve(ctx context.Context, route *gatewayv1.HTTPRoute, ga
 	return nil
 }
 
-func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTTPRoute) (metav1.Condition, error) {
+func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTTPRoute, https ...bool) (metav1.Condition, error) {
 	resolved := metav1.Condition{Type: string(gatewayv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue,
 		Reason: string(gatewayv1.RouteReasonResolvedRefs), Message: "Backend references are valid; AFD programming and private traffic are verified independently", ObservedGeneration: route.Generation}
 	for _, rule := range route.Spec.Rules {
@@ -148,7 +149,7 @@ func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTT
 			}
 		}
 		for _, backend := range rule.BackendRefs {
-			_, err := gatewayresolver.ResolveBackend(ctx, r.Client, route.Namespace, backend)
+			_, err := gatewayresolver.ResolveBackend(ctx, r.Client, route.Namespace, backend, https...)
 			if err == nil {
 				continue
 			}
@@ -171,12 +172,14 @@ func (r *Reconciler) resolveReferences(ctx context.Context, route *gatewayv1.HTT
 
 // SetupWithManager watches all dependencies that can authorize or revoke intent.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&gatewayv1.HTTPRoute{}).
+	builder := ctrl.NewControllerManagedBy(mgr).For(&gatewayv1.HTTPRoute{}).
 		Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
 		Watches(&fleetnetv1alpha1.ServiceImport{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
 		Watches(&fleetnetv1alpha1.InternalServiceExport{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
 		Watches(&gatewayv1beta1.ReferenceGrant{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).
-		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency)).Complete(r)
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency))
+	builder = builder.Watches(&gatewayv1.BackendTLSPolicy{}, handler.EnqueueRequestsFromMapFunc(r.routesForDependency))
+	return builder.Complete(r)
 }
 
 func (r *Reconciler) routesForDependency(ctx context.Context, object client.Object) []reconcile.Request {

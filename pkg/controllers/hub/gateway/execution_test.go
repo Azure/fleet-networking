@@ -52,7 +52,7 @@ func TestGatewayReportsExecutionSubsetWithoutChangingAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			observer := &fakeOriginObserver{}
-			r := &Reconciler{Client: c, OriginObserver: observer}
+			r := &Reconciler{Client: c, APIReader: c, OriginObserver: observer}
 			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if err != nil {
 				t.Fatal(err)

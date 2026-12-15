@@ -33,7 +33,36 @@ const (
 	HTTPRouteBackendNamespaceField = ".spec.rules.backendRefs.serviceImportNamespace"
 	// ExportServiceField matches the existing hub source-service index convention.
 	ExportServiceField = ".spec.serviceReference.namespacedName"
+	// TLSPolicyTargetField indexes policies by local Fleet ServiceImport target.
+	TLSPolicyTargetField = ".spec.targetRefs.serviceImport"
+	// TLSPolicyAncestorField indexes policies by this controller's Gateway ancestors.
+	TLSPolicyAncestorField = ".status.ancestors.fleetGateway"
 )
+
+func tlsPolicyTargetIndex(object client.Object) []string {
+	policy := object.(*gatewayv1.BackendTLSPolicy)
+	keys := make(map[string]struct{})
+	for _, target := range policy.Spec.TargetRefs {
+		if TargetsTLSBackend(policy, policy.Namespace, string(target.Name)) {
+			keys[policy.Namespace+"/"+string(target.Name)] = struct{}{}
+		}
+	}
+	return sortedIndexKeys(keys)
+}
+
+func tlsPolicyAncestorIndex(object client.Object) []string {
+	policy := object.(*gatewayv1.BackendTLSPolicy)
+	keys := make(map[string]struct{})
+	for _, ancestor := range policy.Status.Ancestors {
+		if ancestor.ControllerName != gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName) {
+			continue
+		}
+		if key, recognized := GatewayParentKey(policy.Namespace, ancestor.AncestorRef); recognized {
+			keys[key.Namespace+"/"+key.Name] = struct{}{}
+		}
+	}
+	return sortedIndexKeys(keys)
+}
 
 // SetupIndexes registers dependency indexes on the separate Gateway manager.
 func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
@@ -47,6 +76,9 @@ func SetupIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 		{&gatewayv1.HTTPRoute{}, HTTPRouteServiceImportField, routeServiceImportIndex},
 		{&gatewayv1.HTTPRoute{}, HTTPRouteBackendNamespaceField, routeBackendNamespaceIndex},
 		{&fleetnetv1alpha1.InternalServiceExport{}, ExportServiceField, exportServiceIndex},
+		// TLS is always supported; HTTP listeners do not make the policy API optional.
+		{&gatewayv1.BackendTLSPolicy{}, TLSPolicyTargetField, tlsPolicyTargetIndex},
+		{&gatewayv1.BackendTLSPolicy{}, TLSPolicyAncestorField, tlsPolicyAncestorIndex},
 	}
 	for _, index := range indexes {
 		if err := indexer.IndexField(ctx, index.object, index.field, index.extract); err != nil {
@@ -115,6 +147,9 @@ func DependentRoutes(ctx context.Context, reader client.Reader, object client.Ob
 		options = append(options, client.MatchingFields{HTTPRouteServiceImportField: dependency.Spec.ServiceReference.NamespacedName})
 	case *gatewayv1beta1.ReferenceGrant:
 		options = append(options, client.MatchingFields{HTTPRouteBackendNamespaceField: dependency.Namespace})
+	case *gatewayv1.BackendTLSPolicy:
+		// Include old targets on retargeting/metadata updates: namespace-scoped.
+		options = append(options, client.InNamespace(dependency.Namespace))
 	case *corev1.Namespace:
 		options = append(options, client.InNamespace(dependency.Name))
 	default:

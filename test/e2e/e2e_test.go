@@ -75,7 +75,7 @@ func init() {
 	utilruntime.Must(fleetnetv1beta1.AddToScheme(scheme))
 	utilruntime.Must(fleetv1beta1.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
-	// ReferenceGrant remains v1beta1 in Gateway API v1.2.1.
+	// ReferenceGrant remains v1beta1 in Gateway API 1.4.0.
 	utilruntime.Must(gatewayv1beta1.Install(scheme))
 }
 

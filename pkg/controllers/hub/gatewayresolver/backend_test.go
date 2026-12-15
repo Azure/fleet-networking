@@ -113,23 +113,25 @@ func TestResolvePrivateBackend(t *testing.T) {
 
 func TestResolveExportLifecycle(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(*backendFixture)
-		count  int
+		name     string
+		change   func(*backendFixture)
+		count    int
+		excluded string
 	}{
-		{"ready member joins", func(*backendFixture) {}, 2},
-		{"export removed before aggregation catches up", func(f *backendFixture) { f.exports = f.exports[1:] }, 1},
-		{"export deleting", func(f *backendFixture) { now := metav1.Now(); f.exports[0].DeletionTimestamp = &now }, 1},
+		{"ready member joins", func(*backendFixture) {}, 2, ""},
+		{"export removed before aggregation catches up", func(f *backendFixture) { f.exports = f.exports[1:] }, 1, "ExportUnavailable"},
+		{"export deleting", func(f *backendFixture) { now := metav1.Now(); f.exports[0].DeletionTimestamp = &now }, 1, "ExportUnavailable"},
 		{"retired malformed export", func(f *backendFixture) {
 			now := metav1.Now()
 			f.exports[0].DeletionTimestamp = &now
 			f.exports[0].Spec.ServiceReference.Namespace = otherName
-		}, 1},
-		{"member removed from import", func(f *backendFixture) { f.service.Status.Clusters = f.service.Status.Clusters[1:] }, 1},
-		{"private discovery temporarily unavailable", func(f *backendFixture) { f.exports[0].Spec.PrivateLinkOrigin = nil }, 1},
-		{"private discovery not ready", func(f *backendFixture) { f.exports[0].Spec.PrivateLinkOrigin.Ready = false }, 1},
-		{"last export removed", func(f *backendFixture) { f.exports = nil }, 0},
-		{"re-export uses new service identity", func(f *backendFixture) { f.exports[0].Spec.ServiceReference.UID = "replacement" }, 2},
+		}, 1, "ExportUnavailable"},
+		{"member removed from import", func(f *backendFixture) { f.service.Status.Clusters = f.service.Status.Clusters[1:] }, 1, ""},
+		{"private discovery temporarily unavailable", func(f *backendFixture) { f.exports[0].Spec.PrivateLinkOrigin = nil }, 1, "PrivateOriginUnavailable"},
+		{"private discovery not ready", func(f *backendFixture) { f.exports[0].Spec.PrivateLinkOrigin.Ready = false }, 1, "PrivateOriginUnavailable"},
+		{"member disabled by weight", func(f *backendFixture) { f.exports[0].Spec.Weight = ptr.To(int64(0)) }, 1, ""},
+		{"last export removed", func(f *backendFixture) { f.exports = nil }, 0, ""},
+		{"re-export uses new service identity", func(f *backendFixture) { f.exports[0].Spec.ServiceReference.UID = "replacement" }, 2, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -145,6 +147,13 @@ func TestResolveExportLifecycle(t *testing.T) {
 			}
 			if err != nil || len(got.Origins) != tt.count {
 				t.Fatalf("healthy remaining origins were lost: %+v, %v", got, err)
+			}
+			var excluded []gatewaymodel.ExcludedOrigin
+			if tt.excluded != "" {
+				excluded = []gatewaymodel.ExcludedOrigin{{Cluster: "west", Reason: tt.excluded}}
+			}
+			if !reflect.DeepEqual(got.ExcludedOrigins, excluded) {
+				t.Fatalf("incorrect HTTP eligibility diagnostics: got=%+v want=%+v", got.ExcludedOrigins, excluded)
 			}
 			if tt.name == "re-export uses new service identity" && got.Origins[1].ServiceUID != "replacement" {
 				t.Fatalf("old Service UID survived re-export: %+v", got.Origins)

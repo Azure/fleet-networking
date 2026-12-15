@@ -8,6 +8,14 @@ source "$(dirname "${BASH_SOURCE[0]}")/e2e-config.sh"
 if [[ "$ENABLE_AZURE_FRONT_DOOR" != true ]]; then
   exit 0
 fi
+policy_crd="$(go list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)/config/crd/standard/gateway.networking.k8s.io_backendtlspolicies.yaml"
+if [[ ! -f "$policy_crd" ]]; then
+  echo "error: pinned standard BackendTLSPolicy CRD is missing" >&2
+  exit 1
+fi
+kubectl --context hub-admin apply --server-side -f "$policy_crd"
+kubectl --context hub-admin wait --for=condition=Established --timeout=60s \
+  crd/backendtlspolicies.gateway.networking.k8s.io
 tenant="$(az account show --subscription "$AZURE_SUBSCRIPTION_ID" --query tenantId -o tsv)"
 
 cloud_config() {

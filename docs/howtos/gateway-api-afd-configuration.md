@@ -60,9 +60,16 @@ for multi-cluster application ingress through Azure Front Door (AFD) Premium.
 The only supported origin topology is **AFD with Private Link to internal load
 balancers**:
 
-```text
-Clients -> public AFD Premium edge -> Private Link -> member PLS
-        -> internal Azure Load Balancer -> application
+```mermaid
+flowchart LR
+    CLIENT["Clients"] --> AFD["Public AFD Premium edge"]
+    subgraph MEMBER["Private member origin"]
+        PLS["Private Link Service"]
+        ILB["Internal Azure Load Balancer"]
+        APP["Application"]
+        PLS --> ILB --> APP
+    end
+    AFD -->|"Private Link"| PLS
 ```
 
 Zero public exposure applies to member application origins: they have no public
@@ -81,8 +88,10 @@ The solution uses:
   cluster.
 - Optional attachment to an existing Azure Front Door WAF policy.
 
-The examples configure HTTP listeners. HTTPS and certificate lifecycle are a
-later implementation phase.
+The existing examples configure HTTP listeners. The
+[proposed HTTPS workflow](#proposed-https-origins) adds HTTPS on both connections
+with a hub-only BackendTLSPolicy. It is an experimental follow-up, not part of
+the merged HTTP capability.
 
 > [!IMPORTANT]
 > **AFD Private Link approval is asynchronous and is a provisioning dependency.**
@@ -130,7 +139,9 @@ Before configuring the solution:
    member `enablePrivateLinkOriginDiscovery` with Azure read permissions. This
    setting is independent of Traffic Manager. See the
    [member chart discovery guide](../../charts/member-net-controller-manager/README.md#private-origin-discovery-for-zero-public-exposure-ingress).
-4. Install Gateway API `v1.2.1` CRDs in the Fleet hub.
+4. Install Gateway API `v1.4.0` standard CRDs in the Fleet hub, including
+   BackendTLSPolicy `v1`. Every AFD-enabled hub requires the policy API, including
+   [HTTP-only test hubs](#http-and-https-support-and-test-selection).
 5. Install the proposed `hub-gateway-controller-manager` in the Fleet hub using
    the [independent chart guide](../../charts/hub-gateway-controller-manager/README.md).
    The chart requires an explicit image, defaults to AFD disabled, and references
@@ -511,6 +522,14 @@ connections and test application delivery:
 - No public AFD origin was created for the ServiceImport.
 - Gateway `status.addresses` contains the AFD endpoint hostname.
 
+For HTTP and HTTPS, `Programmed=True` can describe a reduced-capacity graph:
+eligible private members continue serving while other expected members are
+excluded. Gateway/listener messages retain total excluded backend/member bindings
+and bounded member/reason samples; additional details may be omitted to fit the
+condition-message limit. HTTP diagnostics describe eligibility, not application
+health or the additional HTTPS isolation guarantee. Deliberately zero-weight
+members do not count as degraded capacity.
+
 Do not wait for AFD origin approval or `deploymentStatus=Succeeded` as a substitute
 for traffic/probe evidence. Probe the configured protocol with fresh request
 identifiers, verify expected member responses and Host preservation, and inspect
@@ -571,8 +590,395 @@ Wait for Gateway finalizers to finish deleting controller-owned AFD resources.
 Then delete ServiceExports and Services from each member cluster. Externally
 managed WAF policies are never deleted by the Gateway controller.
 
+## Proposed HTTPS origins
+
+**Status:** experimental, opt-in PR implementation; the revised hub-only policy
+workflow still requires a separately approved live run. This section supersedes
+the earlier member-policy/export/projection proposal.
+
+AFD terminates client TLS using the generated endpoint's certificate, then opens
+a separate verified TLS connection to the private member application. This is
+not passthrough. Follow Azure's
+[end-to-end TLS requirements](https://learn.microsoft.com/nb-no/AZURE/frontdoor/end-to-end-tls?pivots=front-door-standard-premium).
+Client HTTPS alone does not establish that the origin connection is encrypted.
+
+### Ownership and customer experience
+
+| Actor | Required work |
+|---|---|
+| Application owner | Serve HTTPS and deliver/renew trusted certificates locally in each member; export matching Services as before |
+| Hub operator | Agree the shared origin hostname with the application owner; create the hub BackendTLSPolicy, Gateway and HTTPRoute |
+| Network/PLS owner | Approve exact Private Link connections or explicitly authorize scoped approval automation |
+| Fleet | Reconcile the private HTTPS graph and status, without handling application private keys |
+
+**BackendTLSPolicy exists only on the hub**, targeting the existing logical
+ServiceImport in the same namespace. The application owner needs no member
+policy CRD, policy permissions or TLS controller flag. The tradeoff is deliberate:
+member-only policy self-service and member-local policy opt-out are deferred.
+A hostname change requires a coordinated hub-operator policy update.
+
+The shared policy is TLS configuration, not a certificate-readiness attestation
+from each member. Applying it does not issue certificates, approve connections
+or authorize ingress without a Gateway/HTTPRoute.
+
+### Proposed setup order
+
+1. Agree one precise, controlled origin DNS name and publicly trusted serving
+   certificate requirements. The examples below use `store-origin.example.com`
+   as a placeholder, not a name you can enroll. Confirm DNS SAN coverage,
+   server usage, validity, full intermediate chain and AFD trust.
+2. Deliver a matching certificate/private key to **each member workload** using
+   the application's approved mechanism. Azure Key Vault with the
+   [AKS CSI provider](https://learn.microsoft.com/azure/aks/csi-secrets-store-driver)
+   is one independent option; configure identity, permissions, format and reload
+   for that application. Fleet does not install CSI, request certificates,
+   retrieve keys or grant Key Vault access. Separate member keys covering the
+   same hostname are supported and preferable to shared production keys.
+3. Configure each private application to serve TLS and export the same Service
+   name/namespace. Retain the internal LoadBalancer/PLS annotations from
+   [the HTTP setup](#1-create-an-internal-loadbalancer-service-and-pls-in-each-member-cluster),
+   but select the HTTPS port explicitly:
+
+   ```yaml
+   # Member Service fragment; retain the internal LB/PLS settings and selector.
+   spec:
+     type: LoadBalancer
+     ports:
+       - name: https
+         port: 443
+         targetPort: 8443
+         protocol: TCP
+         appProtocol: https
+   ```
+
+   The workload must already listen on 8443 with the approved key/chain.
+   Continue using ordinary matching ServiceExports and member
+   `enablePrivateLinkOriginDiscovery=true`. Fleet aggregates the ServiceImport;
+   do not manually populate its status. No TLS metadata/heartbeat or
+   member BackendTLSPolicy is exported.
+4. On the **hub only**, explicitly install the pinned standard policy CRD
+   before enabling AFD reconciliation:
+
+   ```bash
+   kubectl --context "${HUB_CONTEXT}" apply --server-side \
+     -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.0/standard-install.yaml
+   ```
+
+   The hub requires BackendTLSPolicy `v1` with policy read/watch and status-update
+   permissions, not CRD-definition read access.
+   Gateway API 1.4.0's standard bundle includes this stable policy. Existing
+   experimental policies need a coordinated storage-version migration before
+   replacing their CRD; follow the
+   [hub upgrade guidance](../../charts/hub-gateway-controller-manager/README.md#opt-in-https-installation-and-upgrade).
+   Preserve existing hub/member Fleet CRDs; no TLS-specific InternalServiceExport
+   upgrade is needed.
+5. Enable the hub chart's `afd.enabled=true`, preserving its existing image,
+   cloud-config and resource-group settings. HTTP and HTTPS are both supported;
+   there is no separate TLS capability switch.
+   The binary equivalent is `--enable-afd=true`.
+   AFD itself remains default-off. See the
+   [hub installation contract](../../charts/hub-gateway-controller-manager/README.md#opt-in-https-installation-and-upgrade).
+6. The hub operator applies the policy and routing below after confirming the
+   ServiceImport exists with the expected HTTPS port/membership.
+7. Approve the exact private connections and independently verify both TLS hops,
+   probes, private origins and both-member delivery before handing off the URL.
+
+### Hub policy and routing
+
+Apply these resources in the hub's `store` namespace after the operator has
+configured the existing `fleet-afd` GatewayClass. Member ServiceExports must
+identify the same `store/store` logical service.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: store-origin-tls
+  namespace: store
+spec:
+  targetRefs:
+    - group: networking.fleet.azure.com
+      kind: ServiceImport
+      name: store
+  validation:
+    hostname: store-origin.example.com
+    wellKnownCACertificates: System
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: store-https
+  namespace: store
+spec:
+  gatewayClassName: fleet-afd
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        options:
+          networking.fleet.azure.com/afd-default-certificate: "true"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: store-https
+  namespace: store
+spec:
+  parentRefs:
+    - name: store-https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: networking.fleet.azure.com
+          kind: ServiceImport
+          name: store
+          port: 443
+```
+
+Use the generated AFD hostname, not a custom client hostname. This first subset
+has one HTTPS listener, the root prefix and one logical backend/port; hostname
+restrictions, WAF association, filters, custom edge certificates/domains and
+additional routing forms remain unsupported.
+Listener-provided certificates and client-certificate authentication (mTLS) are
+not implemented. Fleet rejects nonempty listener `tls.certificateRefs` and any
+Gateway-wide `spec.tls`, including empty blocks, frontend client validation and
+backend client certificates. Gateway API 1.4 moved client validation from the
+listener to this Gateway-wide configuration.
+
+Exactly one same-namespace policy must target the whole ServiceImport. Only a
+precise hostname and `System` trust are supported: no wildcard policy hostname,
+IP address, custom CA reference, SAN override, section or TLS options. A valid
+wildcard **certificate SAN** may cover the chosen precise hostname.
+Competing policies fail closed even when identical; there is no winner selection.
+
+Fleet does not create, adopt, edit or delete the operator's policy spec. It writes
+only the current Gateway's generation-aware ancestor status, preserving other
+Gateways' and controllers' entries. Removing a route removes its stale Fleet
+ancestry, not shared consumers' entries or the operator's policy.
+
+### Verification and failure behavior
+
+Inspect hub policy ancestor conditions, HTTPRoute/Gateway conditions, membership
+and exact AFD configuration. Require HTTPS-only forwarding and probes, the policy
+hostname for origin TLS/SNI, preserved incoming HTTP Host, certificate name
+checking enabled, selected HTTPS port, and exact private bindings. No key belongs
+in hub policy, MCS fields, AFD manifests, logs or diagnostic bundles.
+
+For forwarded application requests, Fleet omits `originHostHeader` for HTTPS as
+for HTTP to preserve incoming Host. The policy hostname controls TLS identity,
+not HTTP Host rewriting. Configure member applications to accept the forwarded
+Host independently of their origin certificate name.
+
+`Accepted` describes policy configuration, and `Programmed=True` describes the
+enabled matching graph; neither proves application certificate health or traffic.
+AFD verifies certificate chain/name on TLS handshakes. Wrong-name, untrusted,
+expired or incomplete chains must not be repaired by disabling validation.
+
+### Fail-open and fail-closed behavior
+
+Here, **fail-open** means retaining an existing enabled AFD configuration while
+retrying an observation failure. It never means bypassing authorization,
+certificate validation or private connectivity. **Fail-closed** means requesting
+withdrawal of owned ingress when its configuration or authorization is invalid,
+or, for HTTPS, cannot be verified in the guarded paths below.
+
+> **Current HTTPS policy: "retry, while attempting to fail closed," not "retain
+> traffic while retrying transient failures."**
+
+Read failures remain distinct from detected intent changes, and diagnostics
+classify common causes such as timeouts and throttling. That distinction does
+**not** provide a transient-error exemption from suspension. One error reaching a
+guarded HTTPS path can trigger an attempt; there is no grace period or
+consecutive-failure threshold that preserves traffic first.
+
+The table assumes an existing owned endpoint and the named reconciliation phase.
+Every suspension attempt remains subject to fresh identity/ownership checks and
+the caller's context; errors before a guard is established need not trigger it.
+All returned errors continue retrying indefinitely, using the
+[isolation-aware backoff](#indefinite-retries-and-fail-closed-backoff) below.
+
+| Failure scenario | HTTP origins | HTTPS origins |
+|---|---|---|
+| Kubernetes routing/inventory resolution or preparation revalidation fails, including a transient timeout or throttling error | Return the error and retry; the read error alone does not authorize suspension. Existing configuration may continue serving. | Attempt guarded suspension and return the error for retry, even without confirmed invalid intent. |
+| ARM observation fails after provider request preflight, including a transient/read-only failure | Return the error and retry; do not suspend solely for the observation error. | Attempt guarded suspension and return the error for retry; retryability does not preserve traffic first. |
+| ARM graph write fails or times out | Return the error and retry; the error alone does not trigger an additional suspension. A timed-out write may already have applied. | Attempt guarded suspension and retry; a timeout is not proof that the graph write failed to apply. |
+| A current, same-generation Programmed result fails post-provider intent revalidation | Reject stale readiness and retry; no suspension solely for the read error. | Attempt guarded suspension outside status conflict retries; successful provider readback does not override failed intent revalidation. |
+| Only the Kubernetes status patch conflicts or fails, with otherwise successful intent evaluation | Retry conflicts, and return remaining errors for retry; status persistence alone does not trigger suspension. | Same. A status-write error alone is not the post-provider intent-verification failure described above. |
+| Hub BackendTLSPolicy is missing, invalid, competing or deleting | Not an HTTP backend authorization input. | Withdraw/suspend the affected HTTPS path; never replace it with HTTP. |
+| Gateway is confirmed unprogrammable, no effective routes remain, or AFD inventory shows unsafe configuration | Withdraw/suspend owned ingress after applicable revalidation. HTTP is not fail-open for known-invalid intent. | Withdraw/suspend owned ingress after applicable revalidation. |
+| AFD origin inventory observation returns pending | Wait/retry without suspending solely because inventory is pending. | Attempt suspension if the endpoint is enabled, because excluded-origin absence cannot be verified; already-disabled staging remains asynchronous. |
+| Provider graph budget expires while the caller's context remains active | Return the deadline error for retry; no additional suspension solely for the timeout. | Attempt suspension using a separate bounded provider budget, still limited by the caller's context. |
+| Fresh Gateway identity, cleanup ownership, profile ownership or endpoint identity cannot be verified | Do not issue an unauthorized suspension write; return the error. | Same. Fail-closed intent never permits guessing ownership; existing traffic may continue. |
+| Caller is canceled or its deadline expires before the suspension write | Stop further writes under that context and surface the error. | Same. The separate suspension budget cannot override caller cancellation/deadline. |
+| Required endpoint-disable write is denied or fails | Surface the withdrawal error and retry; existing traffic may continue. | Same. Attempted fail-closed enforcement is not successful enforcement. |
+| Disablement is pending, or ARM reports Disabled but edge propagation is incomplete | Do not claim immediate traffic cessation; verify negative traffic evidence. | Same. `SuspensionPending` and observed Disabled configuration are not instantaneous edge-enforcement proof. |
+| Backend certificate is expired, untrusted or has the wrong name | Not applicable to the HTTP origin hop. | AFD rejects the affected TLS handshake; Fleet readiness is configuration evidence, not certificate-health proof. No HTTP fallback or disabled validation. |
+
+HTTPS deliberately prioritizes isolation over availability in these guarded
+paths. A timeout does not prove that previously valid authorization remains
+valid. There is no selectable last-known-good or bounded-staleness availability
+mode.
+
+Missing, invalid, competing or deleting hub policy withdraws/suspends the affected
+HTTPS path rather than falling back to HTTP. The shared policy applies to the
+logical backend, so deletion is **global**, not a per-member opt-out. Suspension
+disables the whole owned endpoint and can interrupt otherwise valid peer routes.
+Serving remaining eligible private members at reduced capacity is different:
+HTTPS readiness requires excluded origins to be verified absent from the owned
+origin inventory.
+
+**Guarded suspension is not an unconditional or instantaneous traffic-stop
+guarantee.** Controller-side checks require current Gateway identity/generation,
+hub identity, controller class and cleanup ownership. The provider independently
+verifies profile ownership and endpoint identity before a disable-only write.
+Unknown ownership never authorizes mutation. Some errors occur before the
+suspension guard is established; failed ownership reads, caller cancellation or
+failed ARM writes can also prevent suspension, leaving existing traffic running.
+Suspension has its own bounded provider budget but still honors the caller's
+cancellation/deadline. Enforcement failures remain explicit errors/retries.
+
+`SuspensionPending` is not proof that disablement completed; `Suspended` means
+Disabled configuration was observed in ARM, not that every edge stopped serving.
+Azure propagation and in-flight requests are asynchronous; require sustained
+negative traffic evidence, not an instantaneous-stop assumption. Subsequent
+reconciles can reactivate ingress only through the normal verified graph
+activation path.
+
+AFD's health-based behavior is separate: when all origins are unhealthy, AFD can
+try those unhealthy origins. This does not disable TLS certificate checks.
+Probe failure is therefore not a substitute for withdrawing an unauthorized
+origin or verifying its absence.
+
+#### Indefinite retries and fail-closed backoff
+
+**Transient failures retry forever while the controller is running: there is no
+attempt limit or total outage deadline.** Backoff caps limit only the interval
+between attempts, not how long recovery is attempted. Errors remain surfaced;
+the controller does not abandon the Gateway or switch to an insecure fallback.
+
+| Retry phase | Scheduled error retry |
+|---|---|
+| Initial guarded suspension | Attempt in the failing reconciliation, before waiting for a retry; fresh ownership checks still apply. |
+| Isolation unconfirmed: disable pending/failed, ownership or inventory cannot be checked, or no fresh Disabled/Absent observation | Exponential delays of 5, 10, 20, then 30 seconds; continue every 30 seconds indefinitely. |
+| Recovery after this attempt observes the owned endpoint Disabled or its roots absent | Exponential delays starting at 5 seconds and capped at 30 minutes; continue every 30 minutes indefinitely once capped. |
+| Non-error asynchronous provisioning or suspension progress | Existing 30-second polling with up to 20% jitter; not an error-backoff streak. |
+
+Long recovery backoff requires fresh isolation evidence from each failed attempt,
+including the provider's error-triggered safety suspension or post-provider
+intent-revalidation suspension. `SuspensionPending` is insufficient. If a later
+attempt cannot verify isolation, it resets to the short retry schedule.
+Consequently, a long ARM outage that prevents confirming disablement can remain
+on the 30-second cap; it is not automatically moved to 30-minute retries.
+Observed Disabled/Absent is ARM configuration evidence, not instantaneous
+edge-traffic proof.
+
+Backoff is per Gateway and never holds a reconcile worker asleep. Gateway and
+dependency watch events can trigger reconciliation before a scheduled retry.
+Successful reconciliation resets the error streak, as does a controller restart;
+the next error starts at 5 seconds. Each attempt rechecks current intent and
+ownership before provisioning or suspension; earlier disabled evidence is not
+reused as authorization.
+
+The provider's 30-second graph and separate suspension budgets apply **per
+attempt**, not to the total outage. Caller cancellation still stops that
+attempt's writes, and controller shutdown stops its queue; neither authorizes
+traffic or changes the fail-closed policy.
+
+### Useful private preflight, not AFD proof
+
+From an authorized private client, retain the origin name for SNI/name checks
+while connecting to the internal Service address:
+
+```bash
+curl --fail-with-body --show-error \
+  --resolve "${ORIGIN_TLS_HOSTNAME}:443:${MEMBER_ILB_IP}" \
+  "https://${ORIGIN_TLS_HOSTNAME}/"
+```
+
+Then test `https://${AFD_HOSTNAME}/` using normal system verification and fresh,
+noncached request identifiers. Correlate responses with member-observed TLS/SNI
+and real HTTPS probe logs; verify both members. HTTP requests must neither
+deliver the application nor redirect. Do not use `-k`, replace AFD trust or
+manually repair ARM state to obtain a pass. Private preflight alone does not
+prove AFD trust or its Private Link path.
+
+### Rotation, rollback and teardown
+
+Same-name renewal is application-owned: deliver a trusted replacement chain/key,
+reload the workload, and prove fresh AFD handshakes. For hostname rotation,
+prepare dual-name certificates in every member first, then have the operator
+update the single hub policy and verify new SNI/traffic before retiring old names.
+
+A hostname change replaces all origin identities and temporarily suspends
+ingress. Fleet observes Disabled state, stages replacements before deleting the
+last old origin, and requires verified stale-origin absence and complete graph
+checks before reactivation. Plan a maintenance window; do not assume seamless
+rotation.
+
+Do not change a live HTTP route to HTTPS in place or remove policy as an HTTP
+rollback. Quiesce/withdraw the old path, observe owned cleanup, and prepare the
+replacement explicitly. Before disabling AFD reconciliation or downgrading the hub, remove
+HTTPS routing while the enabled controller can clean up. Wait for Gateway
+finalizers and negative traffic evidence, then retire unused operator policies
+and member workloads/keys separately. Shared identities, DNS, certificates and
+unrelated Azure assets are outside Fleet cleanup.
+
+### HTTP and HTTPS support and test selection
+
+AFD reconciliation always supports both HTTP/80 and HTTPS/443 listeners.
+`afd.enabled` / `--enable-afd` still default to **`false`**; enabling AFD requires
+the hub BackendTLSPolicy `v1` API, policy indexes/watches, cache readiness and
+policy-specific RBAC, even when every current listener is HTTP. Listener protocol,
+not a capability flag, determines the backend protocol and TLS validation.
+
+The former `enableOriginTLS` Helm value, `--enable-origin-tls` binary flag and
+`ENABLE_ORIGIN_TLS` test variable are retired. Remove them from saved release
+values, deployment arguments and test configuration. HTTP-only testing no longer
+has a mode that omits the policy API. Members still need no policy CRD or TLS
+controller flag, and application certificates remain application-owned.
+
+#### HTTP-only test selection
+
+Use HTTP/80 listeners and HTTP-serving origins. For standalone E2E runs, set
+`ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` to select HTTP proof without HTTPS
+certificate fixtures. Keep the hub policy API installed; this selector does not
+change controller capability, policy watches, readiness or RBAC.
+
+There is no automatic conversion or HTTP fallback for HTTPS resources. Before
+disabling AFD reconciliation or downgrading the hub, withdraw active routing and
+observe owned cleanup while the controller is still running.
+
+#### Test coverage and test selection
+
+For standalone/local E2E runs with `ENABLE_AZURE_FRONT_DOOR=true`:
+
+| Test mode | `ENABLE_AFD_PRIVATE_HTTPS_PROOF` | What it exercises |
+|---|---|---|
+| HTTP proof | `false` | HTTP provisioning and lifecycle on the same HTTP/HTTPS-capable hub, without HTTPS proof certificate fixtures. The policy API is still required. |
+| HTTPS proof | `true` | HTTPS policy enforcement, origin TLS/SNI, forwarding/probes and isolation, with the required certificate fixtures and authorized live Azure environment. |
+
+Local AFD runs default HTTPS proof selection to `true`; non-AFD runs default it
+to `false`. The installer always installs the pinned hub policy CRD for AFD.
+Manager-setup and Helm tests verify the required policy dependency/RBAC;
+listener tests verify both protocols without capability opt-in.
+
+AFD CI requires HTTPS proof and has no TLS opt-out parameter. Selecting local
+HTTP proof is not an escape hatch for making HTTPS CI pass without testing HTTPS.
+Offline tests do not establish Azure certificate trust, permissions or delivery.
+
+The [engineering proposal and test matrix](../design/gep-1748-https-origins-proposal.md#e2e-testing-requirements)
+and [fixture runbook](../../test/https-origins-certificates.md) separate offline
+validation from authorized live proof. Earlier member-policy live results do
+not validate this revised hub-only lifecycle.
+
 ## Related design documents
 
 - [GEP-1748 Gateway API for Fleet Global Ingress](../design/gep-1748-gateway-api.md)
 - [GEP-1748 Gateway API Implementation Plan](../design/gep-1748-implementation-plan.md)
+- [HTTPS origins proposal](../design/gep-1748-https-origins-proposal.md)
 - [Exporting Services](../concepts/ExportingService/README.md)

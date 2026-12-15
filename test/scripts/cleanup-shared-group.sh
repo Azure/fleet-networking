@@ -14,6 +14,10 @@ set -o nounset
 set -o pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/e2e-config.sh"
+tls_namespace=""
+if [[ "$ENABLE_AFD_PRIVATE_HTTPS_PROOF" == true ]]; then
+  tls_namespace="$ORIGIN_TLS_NAMESPACE"
+fi
 if [[ "$RETAIN_AFD_E2E_SETUP" == true ]]; then
   echo "error: shared cleanup requires non-retained setup" >&2
   exit 1
@@ -73,10 +77,11 @@ while IFS= read -r name; do
   read_peerings "$name" >/dev/null
 done <<<"$vnet_names"
 
-profiles="$(jq --arg prefix "$E2E_RESOURCE_PREFIX" '[
+profiles="$(jq --arg prefix "$E2E_RESOURCE_PREFIX" --arg tls "$tls_namespace" '[
   .[] | select(
     ((.tags["networking.fleet.azure.com.trafficManagerProfile"] // "") | startswith($prefix + "-")) or
-    ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") | startswith($prefix + "-")))
+    ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") |
+      startswith($prefix + "-") or ($tls != "" and . == $tls)))
 ]' <<<"$resources")"
 has_hub="$(jq -r --arg hub "$HUB_AZURE_CLUSTER" \
   'any(.[]; (.type | ascii_downcase) == "microsoft.containerservice/managedclusters" and .name == $hub)' <<<"$owned")"
@@ -135,10 +140,11 @@ if [[ "$(jq 'length' <<<"$profiles")" -gt 0 ]]; then
           exit 1
         fi
         expected_name="fleet-afd-$(printf '%s:%s' "${#gateway_uid}" "$gateway_uid" | sha256sum | cut -c1-32)"
-        jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg hub "$hub_uid" --arg name "$expected_name" '
+        jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg hub "$hub_uid" --arg name "$expected_name" --arg tls "$tls_namespace" '
           .name == $name and .tags["networking.fleet.azure.com.controller"] == "networking.fleet.azure.com/afd" and
           .tags["networking.fleet.azure.com.hub-uid"] == $hub and
-          (.tags["networking.fleet.azure.com.gateway-namespace"] | test("^" + $prefix + "-[a-z]{5}$")) and
+          (.tags["networking.fleet.azure.com.gateway-namespace"] |
+            test("^" + $prefix + "-[a-z]{5}$") or ($tls != "" and . == $tls)) and
           (.tags["networking.fleet.azure.com.gateway-name"] | type == "string" and length > 0)
         ' <<<"$profile" >/dev/null
         ;;
@@ -245,10 +251,11 @@ if [[ -n "$hub_uid" ]]; then
     fi
   done
   current_resources="$(az resource list --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$AZURE_RESOURCE_GROUP" -o json)"
-  current_profiles="$(jq -Sc --arg prefix "$E2E_RESOURCE_PREFIX" '[
+  current_profiles="$(jq -Sc --arg prefix "$E2E_RESOURCE_PREFIX" --arg tls "$tls_namespace" '[
     .[] | select(
       ((.tags["networking.fleet.azure.com.trafficManagerProfile"] // "") | startswith($prefix + "-")) or
-      ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") | startswith($prefix + "-")))
+      ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") |
+        startswith($prefix + "-") or ($tls != "" and . == $tls)))
   ] | sort_by(.id)' <<<"$current_resources")"
   if [[ "$current_profiles" != "$(jq -Sc 'sort_by(.id)' <<<"$profiles")" ]]; then
     echo "error: controller profiles changed during cleanup; retry to verify their ownership" >&2
@@ -318,11 +325,12 @@ for type in Microsoft.Network/publicIPAddresses Microsoft.Network/virtualNetwork
 done
 
 remaining="$(az resource list --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$AZURE_RESOURCE_GROUP" -o json)"
-if ! jq -e --arg run "$E2E_RUN_ID" --arg prefix "$E2E_RESOURCE_PREFIX" '
+if ! jq -e --arg run "$E2E_RUN_ID" --arg prefix "$E2E_RESOURCE_PREFIX" --arg tls "$tls_namespace" '
   all(.[];
     .tags["fleet-e2e-run"] != $run and
     ((.tags["networking.fleet.azure.com.trafficManagerProfile"] // "") | startswith($prefix + "-") | not) and
-    ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") | startswith($prefix + "-") | not))
+    ((.tags["networking.fleet.azure.com.gateway-namespace"] // "") |
+      startswith($prefix + "-") or ($tls != "" and . == $tls) | not))
 ' <<<"$remaining" >/dev/null; then
   echo "error: run-owned resources remain after cleanup" >&2
   exit 1

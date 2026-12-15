@@ -19,7 +19,7 @@ broader future contract shown in some configuration examples.
 | Area | Current limitation |
 |---|---|
 | Listeners | Exactly one listener per Gateway |
-| Protocol and port | HTTP on port 80 only; no HTTPS, TLS configuration or certificate lifecycle |
+| Protocol and port | Explicit HTTP/80 or HTTPS/443 listener; every AFD-enabled hub requires the policy CRD below |
 | Hostnames | No listener or HTTPRoute hostname restrictions; uses the default AFD endpoint domain, not custom domains |
 | Path matching | Only `PathPrefix: /` (including the default match); no Exact or non-root paths |
 | Other matching | No header, query-parameter or method matching |
@@ -86,8 +86,10 @@ values alone does not enable the feature.
 
 Before enabling AFD, the platform operator must:
 
-1. Install Gateway API v1.2.1 and the current Fleet networking CRDs on the hub,
-   including the updated InternalServiceExport private-origin schema.
+1. Install Gateway API v1.4.0 **standard CRDs**, including BackendTLSPolicy
+   `v1`, and the current Fleet networking CRDs on the hub, including the
+   updated InternalServiceExport private-origin schema. HTTP-only test hubs
+   also require BackendTLSPolicy; listener protocol does not gate the policy API.
 2. Provision the AFD resource group and an identity supported by the existing
    Azure cloud-config authentication path. Provide its subscription/authentication
    configuration in an existing Secret in `fleetSystemNamespace`. The chart never
@@ -187,9 +189,79 @@ The image runs as UID/GID 65532 with a read-only root filesystem, no privilege
 escalation, dropped capabilities and RuntimeDefault seccomp.
 
 `/healthz` and `/readyz` are exposed on port 8083; metrics use 8082. No Service is
-created. Enabled readiness requires initial synchronization of all seven watched
-informers, not leadership, Azure uptime or Private Link approval. It does not
-prove continuing API freshness or dataplane readiness.
+created. Enabled readiness requires initial synchronization of all seven baseline
+informers (plus BackendTLSPolicy when TLS is enabled), not leadership, Azure
+uptime or Private Link approval. It does not prove continuing API freshness or
+dataplane readiness.
+
+## Opt-in HTTPS installation and upgrade
+
+HTTP and HTTPS are both supported whenever AFD is enabled; there is no separate
+TLS capability flag. `afd.enabled` / `--enable-afd` still default to `false`.
+Every AFD-enabled installation needs the standard hub policy CRD, even if its
+current listeners are HTTP. Supporting TLS does not convert HTTP listeners into
+HTTPS.
+The feature operates in the hub control plane; public MCS APIs remain unchanged.
+
+Upgrade in this order:
+
+1. Explicitly install the pinned **Gateway API v1.4.0 standard CRDs** on
+   the hub only:
+
+   ```bash
+   kubectl --context <verified-hub-context> apply --server-side \
+     -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.0/standard-install.yaml
+   ```
+
+   BackendTLSPolicy must be served as `gateway.networking.k8s.io/v1`;
+   the 1.4.0 standard bundle includes it. Older experimental policy CRDs are
+   insufficient. Before replacing a CRD with stored `v1alpha3` policies,
+   withdraw HTTPS routing and observe cleanup, then arrange a storage-version
+   migration with the CRD owner. On disposable test hubs, an approved alternative
+   is to retire the unused old policies and recreate their CRD before installing
+   the standard bundle. Do not delete a shared CRD or assume that changing
+   manifest `apiVersion` migrates stored objects; this chart performs no migration.
+2. Keep member `enablePrivateLinkOriginDiscovery=true`. Members need no
+   BackendTLSPolicy CRD, TLS controller flag, policy RBAC or hub-schema reads.
+   Application owners configure HTTPS serving and certificates independently.
+3. Enable `afd.enabled=true`. Remove the retired `enableOriginTLS` value and
+   `--enable-origin-tls` argument from saved configuration; there is no HTTP-only
+   controller mode without the policy API. Preserve existing image,
+   resource-group and cloud-config settings when upgrading.
+
+4. Have the hub operator create a same-namespace BackendTLSPolicy targeting the
+   Fleet ServiceImport, with one shared precise hostname and `System` trust.
+   See the [customer workflow](../../docs/howtos/gateway-api-afd-configuration.md#proposed-https-origins).
+
+The enabled hub registers the typed BackendTLSPolicy `v1` indexes and informer,
+like the other Gateway APIs. An unavailable `v1` API blocks normal setup or
+initial cache synchronization; policy list/watch failures cannot satisfy cache
+readiness. No CRD-definition read permission or TLS-specific InternalServiceExport
+schema is required. Neither manager installs or migrates CRDs dynamically.
+
+TLS conditionally adds BackendTLSPolicy `get/list/watch` and status
+`get/update/patch`, without CRD-definition permissions.
+The controller does not create, adopt, edit or delete operator policy
+specs. It adds no Secret API or Azure Key Vault permissions.
+Certificate/identity provisioning and any required external permissions remain
+platform responsibilities.
+
+Before disabling AFD reconciliation or downgrading the hub, withdraw
+Gateways/routes while the controller is running and **observe owned cleanup**.
+Remove operator policies or the policy CRD
+only after no remaining consumers need them. There is no member TLS option,
+exported TLS envelope or freshness heartbeat. Existing HTTP reconciliation
+remains unaffected.
+
+### HTTP-only testing
+
+Use HTTP/80 listeners and HTTP-serving origins on the same controller.
+For standalone E2E runs, set `ENABLE_AFD_PRIVATE_HTTPS_PROOF=false` to select
+HTTP proof without HTTPS certificate fixtures. The hub still requires the
+BackendTLSPolicy API, indexes, informer readiness and policy RBAC.
+See [HTTP and HTTPS test selection](../../docs/howtos/gateway-api-afd-configuration.md#http-and-https-support-and-test-selection).
+AFD CI continues to require HTTPS proof. Do not remove a shared policy CRD
+while an AFD-enabled controller or another consumer needs it.
 
 ## Origin-observation diagnostics
 

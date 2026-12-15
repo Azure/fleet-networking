@@ -82,6 +82,22 @@ func TestBuildHTTPPreviewRequests(t *testing.T) {
 	}
 }
 
+func TestHTTPExclusionDiagnosticsDoNotChangeRequests(t *testing.T) {
+	scope, owner := ownershipFixture()
+	model := backendModel()
+	want, err := BuildHTTPPreviewRequests(scope, owner, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.Routes[0].Rules[0].Backends[0].ExcludedOrigins = []gatewaymodel.ExcludedOrigin{
+		{Cluster: "excluded", Reason: "ExportUnavailable"},
+	}
+	got, err := BuildHTTPPreviewRequests(scope, owner, model)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("diagnostic-only exclusions changed Azure requests/capacity: err=%v got=%+v want=%+v", err, got, want)
+	}
+}
+
 func TestHTTPPreviewRoutingGate(t *testing.T) {
 	tests := []struct {
 		name   string

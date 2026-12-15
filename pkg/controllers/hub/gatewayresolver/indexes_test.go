@@ -21,6 +21,7 @@ import (
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
 func indexedRoute() *gatewayv1.HTTPRoute {
@@ -136,7 +137,7 @@ func (r *recordingFieldIndexer) IndexField(_ context.Context, _ client.Object, f
 }
 
 func TestSetupIndexes(t *testing.T) {
-	fields := []string{GatewayClassField, HTTPRouteGatewayField, HTTPRouteServiceImportField, HTTPRouteBackendNamespaceField, ExportServiceField}
+	fields := []string{GatewayClassField, HTTPRouteGatewayField, HTTPRouteServiceImportField, HTTPRouteBackendNamespaceField, ExportServiceField, TLSPolicyTargetField, TLSPolicyAncestorField}
 	for _, fail := range append([]string{""}, fields...) {
 		t.Run("failure="+fail, func(t *testing.T) {
 			expectedErr := errors.New("index setup failed")
@@ -157,6 +158,39 @@ func TestSetupIndexes(t *testing.T) {
 				t.Fatalf("setup did not stop at error: %v", indexer.fields)
 			}
 		})
+	}
+}
+
+func TestTLSPolicyIndexesScopeTargetsAndOwnedAncestors(t *testing.T) {
+	target := gatewayv1.LocalPolicyTargetReferenceWithSectionName{
+		LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{
+			Group: gatewayv1.Group(fleetnetv1alpha1.GroupVersion.Group), Kind: "ServiceImport", Name: "api",
+		},
+	}
+	wrongKind := target
+	wrongKind.Kind, wrongKind.Name = "Deployment", "ignore-kind"
+	wrongGroup := target
+	wrongGroup.Group, wrongGroup.Name = "other.example.com", "ignore-group"
+	policy := &gatewayv1.BackendTLSPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "store"},
+		Spec: gatewayv1.BackendTLSPolicySpec{
+			TargetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{target, target, wrongKind, wrongGroup},
+		},
+		Status: gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{
+			{AncestorRef: gatewayv1.ParentReference{Name: "local"}, ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
+			{AncestorRef: gatewayv1.ParentReference{Name: "local"}, ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
+			{AncestorRef: gatewayv1.ParentReference{Name: "remote", Namespace: ptr.To(gatewayv1.Namespace("gateways"))},
+				ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
+			{AncestorRef: gatewayv1.ParentReference{Name: "foreign"}, ControllerName: "other.example.com/controller"},
+			{AncestorRef: gatewayv1.ParentReference{Name: "not-gateway", Kind: ptr.To(wrongKind.Kind)},
+				ControllerName: gatewayv1.GatewayController(objectmeta.GatewayAPIControllerName)},
+		}},
+	}
+	if got := tlsPolicyTargetIndex(policy); !reflect.DeepEqual(got, []string{"store/api"}) {
+		t.Fatalf("policy target index includes unsupported or duplicate targets: %v", got)
+	}
+	if got := tlsPolicyAncestorIndex(policy); !reflect.DeepEqual(got, []string{"gateways/remote", "store/local"}) {
+		t.Fatalf("policy ancestor index includes foreign/invalid or duplicate ancestors: %v", got)
 	}
 }
 

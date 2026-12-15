@@ -27,6 +27,7 @@ func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager) error 
 		&gatewayv1.GatewayClass{},
 		&gatewayv1.Gateway{},
 		&gatewayv1.HTTPRoute{},
+		&gatewayv1.BackendTLSPolicy{},
 		&gatewayv1beta1.ReferenceGrant{},
 		&fleetnetv1alpha1.ServiceImport{},
 		&fleetnetv1alpha1.InternalServiceExport{},

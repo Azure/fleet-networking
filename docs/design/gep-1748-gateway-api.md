@@ -7,7 +7,7 @@
 - **Product contract updated:** 2026-10-20; Zero-Public-Exposure Ingress
 - **Target repository:** `Azure/fleet-networking`
 - **Primary API:** Kubernetes Gateway API
-- **Gateway API dependency:** `sigs.k8s.io/gateway-api v1.2.1`
+- **Gateway API dependency:** `sigs.k8s.io/gateway-api v1.4.0`
 - **Multi-cluster backend API:** `networking.fleet.azure.com/v1alpha1`, kind `ServiceImport`
 - **Initial Azure provider:** Azure Front Door Premium with mandatory Private Link origins
 
@@ -416,12 +416,11 @@ extensions to annotations.
 | Component | Version | Rationale |
 |---|---|---|
 | Go | Repository baseline | No toolchain upgrade is introduced by Gateway API. |
-| Kubernetes libraries | `v0.31.1` | Existing fleet-networking dependency baseline. |
-| controller-runtime | `v0.19.0` | Existing fleet-networking dependency baseline. |
-| Gateway API | `v1.2.1` | Uses Kubernetes `v0.31.1` and is compatible with the repository baseline. |
+| Kubernetes libraries | `v0.35.8` | Repository-selected dependency baseline. |
+| controller-runtime | `v0.23.3` | Repository-selected dependency baseline. |
+| Gateway API | `v1.4.0` | Provides stable BackendTLSPolicy `v1`; uses the repository-selected Kubernetes dependencies. |
 
-Gateway API `v1.3.0` and later require newer Kubernetes libraries and controller-runtime versions.
-They are deferred to avoid coupling this feature to a repository-wide dependency upgrade.
+These versions reflect the repository-selected dependencies in [`go.mod`](../../go.mod).
 
 GEP-1748 defines an `HTTPRoute` backend reference to:
 
@@ -1316,7 +1315,7 @@ values do not describe implemented behavior in the current controller-foundation
 - [Configure Gateway API with Azure Front Door](../howtos/gateway-api-afd-configuration.md)
 - [GEP-1748 Azure Front Door scale and capacity](./gep-1748-scale-and-capacity.md)
 - [GEP-1748: Gateway API Interaction with Multi-Cluster Services](https://gateway-api.sigs.k8s.io/geps/gep-1748/)
-- [Gateway API v1.2.1 type definitions](https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/v1.2.1/apis/v1/gateway_types.go)
+- [Gateway API v1.4.0 type definitions](https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/v1.4.0/apis/v1/gateway_types.go)
 - [Gateway API cross-namespace routing](https://gateway-api.sigs.k8s.io/guides/multiple-ns/)
 - [GKE multi-cluster Gateway requirements](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/prepare-environment-multi-cluster-gateways#requirements)
 - [Azure Front Door Private Link](https://learn.microsoft.com/azure/frontdoor/private-link)

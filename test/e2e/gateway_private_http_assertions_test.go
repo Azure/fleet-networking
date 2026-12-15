@@ -47,7 +47,7 @@ func TestPrivateHTTPSustainedWithdrawal(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			start := time.Unix(1, 0)
-			var window privateHTTPBlockWindow
+			var window privateHTTPStabilityWindow
 			if err := window.observe(start, nil); err == nil {
 				t.Fatal("one blocked response is not a sustained interval")
 			}
@@ -69,13 +69,66 @@ func TestPrivateHTTPSustainedWithdrawal(t *testing.T) {
 		})
 	}
 	t.Run("persistent failures never pass", func(t *testing.T) {
-		var window privateHTTPBlockWindow
+		var window privateHTTPStabilityWindow
 		for seconds := 0; seconds <= 45*60; seconds += 5 {
 			if err := window.observe(time.Unix(int64(seconds+1), 0), errors.New("not blocked")); err == nil {
 				t.Fatal("failure observations were counted toward a blocked interval")
 			}
 		}
 	})
+}
+
+func TestPrivateHTTPSustainedMemberIsolation(t *testing.T) {
+	reply := privateHTTPReply{
+		Status: http.StatusOK, AzureRef: privateHTTPTestEdgeReference,
+		Body: []byte(`{"proof_id":"run","cluster_id":"member-2","host":"proof.azurefd.net","request_id":"fresh"}`),
+	}
+	members := map[string]bool{"member-2": true}
+	if _, err := validatePrivateHTTPResponse(reply, "run", "fresh", "proof.azurefd.net", members); err != nil {
+		t.Fatal(err)
+	}
+	reply.Body = []byte(strings.ReplaceAll(string(reply.Body), "member-2", "member-1"))
+	_, excludedErr := validatePrivateHTTPResponse(reply, "run", "fresh", "proof.azurefd.net", members)
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"excluded member response", excludedErr},
+		{"request failure", errors.New("connection reset")},
+		{"unverified origin absence", errors.New("origin inventory unavailable")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.err == nil {
+				t.Fatal("invalid isolation evidence was accepted")
+			}
+			start := time.Unix(1, 0)
+			var window privateHTTPStabilityWindow
+			if err := window.observe(start, nil); err == nil {
+				t.Fatal("one remaining-member response is not sustained isolation")
+			}
+			if err := window.observe(start.Add(30*time.Second), tt.err); !errors.Is(err, tt.err) {
+				t.Fatal("failed isolation evidence must reset the interval and remain visible")
+			}
+			for _, seconds := range []int{35, 60, 90} {
+				if err := window.observe(start.Add(time.Duration(seconds)*time.Second), nil); err == nil {
+					t.Fatal("isolation passed without a new full uninterrupted minute")
+				}
+			}
+			if err := window.observe(start.Add(95*time.Second), nil); err != nil {
+				t.Fatalf("stable isolation never converged: %v", err)
+			}
+			var flapping privateHTTPStabilityWindow
+			for seconds := 0; seconds <= int(privateHTTPConvergenceTimeout/time.Second); seconds += 5 {
+				var observationErr error
+				if seconds%30 == 0 {
+					observationErr = tt.err
+				}
+				if err := flapping.observe(start.Add(time.Duration(seconds)*time.Second), observationErr); err == nil {
+					t.Fatal("intermittent failures converged without an uninterrupted isolation interval")
+				}
+			}
+		})
+	}
 }
 
 func TestAFDSetupRetention(t *testing.T) {

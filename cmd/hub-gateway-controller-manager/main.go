@@ -153,7 +153,7 @@ func run(options managerOptions, deps dependencies) error {
 		if err := deps.setupControllers(ctx, mgr, providers); err != nil {
 			return fmt.Errorf("register Gateway controllers: %w", err)
 		}
-		klog.InfoS("Gateway private HTTP reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous")
+		klog.InfoS("Gateway private HTTP/HTTPS reconciliation, origin observation and owned AFD cleanup registered; Private Link approval is asynchronous")
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -203,7 +203,7 @@ func newScheme() (*runtime.Scheme, error) {
 	installers := []func(*runtime.Scheme) error{
 		clientgoscheme.AddToScheme,
 		gatewayv1.Install,
-		// ReferenceGrant remains v1beta1 in Gateway API v1.2.1.
+		// ReferenceGrant remains v1beta1 in Gateway API 1.4.0.
 		gatewayv1beta1.Install,
 		fleetnetv1alpha1.AddToScheme,
 	}

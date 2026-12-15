@@ -11,5 +11,8 @@
       "pattern": "https://aka.ms/spot"
     }
   ],
-  "timeout": "20s"
+  "timeout": "20s",
+  "retryOn429": true,
+  "retryCount": 5,
+  "fallbackRetryDelay": "30s"
 }

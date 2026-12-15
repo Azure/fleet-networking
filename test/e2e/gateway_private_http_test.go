@@ -338,7 +338,7 @@ var _ = Describe("Gateway private HTTP proof", Serial, Label("afd-private-http-p
 			}
 			return readCtx.Err()
 		}, privateHTTPConvergenceTimeout, privateHTTPConvergencePoll).Should(Succeed())
-		var blockedWindow privateHTTPBlockWindow
+		var blockedWindow privateHTTPStabilityWindow
 		blocked := func() error {
 			reply, err := requestPrivateHTTP(ctx, httpClient, "http://"+hostname+"/", uniquename.RandomLowerCaseAlphabeticString(24))
 			if err == nil {
@@ -416,7 +416,7 @@ func createPrivateHTTPWorkload(ctx context.Context) corev1.Service {
 }
 
 func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRoute,
-	serviceName string, credential azcore.TokenCredential) gatewaymodel.GlobalGateway {
+	serviceName string, credential azcore.TokenCredential, https ...bool) gatewaymodel.GlobalGateway {
 	GinkgoHelper()
 	var model gatewaymodel.GlobalGateway
 	Eventually(ctx, func() error {
@@ -424,7 +424,7 @@ func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route
 		if err != nil {
 			return err
 		}
-		resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, hubCluster.Client(), route, attachments)
+		resolved, err := gatewayresolver.ResolveHTTPRouteUnindexed(ctx, hubCluster.Client(), route, attachments, https...)
 		if err != nil {
 			return err
 		}
@@ -453,6 +453,9 @@ func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route
 		model = gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID),
 			Listeners: []gatewaymodel.Listener{{Name: privateHTTPListener, Protocol: "HTTP", Port: 80}},
 			Routes:    []gatewaymodel.Route{resolved}}
+		if len(https) != 0 && https[0] {
+			model.Listeners = []gatewaymodel.Listener{{Name: string(gateway.Spec.Listeners[0].Name), Protocol: "HTTPS", Port: 443, DefaultCertificate: true}}
+		}
 		return nil
 	}, privateHTTPTimeout, privateHTTPPoll).Should(Succeed())
 	return model
