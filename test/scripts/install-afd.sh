@@ -92,6 +92,7 @@ location="$(jq -er '.location' <<<"$hub")"
 az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role "CDN Profile Contributor" \
   --assignee-object-id "$hub_principal" --assignee-principal-type ServicePrincipal \
   --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$AZURE_RESOURCE_GROUP" >/dev/null
+bash "$(dirname "${BASH_SOURCE[0]}")/afd-waf.sh" setup "$hub_principal"
 config="$(cloud_config "$client" "$AZURE_RESOURCE_GROUP" "$location")"
 kubectl --context hub-admin create namespace "$AFD_PROOF_CONTROLLER_NAMESPACE" --dry-run=client -o yaml |
   kubectl --context hub-admin apply -f -

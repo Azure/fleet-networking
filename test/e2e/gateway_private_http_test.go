@@ -457,6 +457,11 @@ func waitPrivateHTTPModel(ctx context.Context, gateway *gatewayv1.Gateway, route
 			ResourceGroup: gateway.Annotations[annotations.AFDResourceGroupAnnotation],
 			Listeners:     []gatewaymodel.Listener{{Name: privateHTTPListener, Protocol: "HTTP", Port: 80}},
 			Routes:        []gatewaymodel.Route{resolved}}
+		config, err := annotations.ParseGatewayConfig(gateway.Annotations)
+		if err != nil {
+			return err
+		}
+		model.WAFPolicyID = config.WAFPolicyID
 		if len(https) != 0 && https[0] {
 			model.Listeners = []gatewaymodel.Listener{{Name: string(gateway.Spec.Listeners[0].Name), Protocol: "HTTPS", Port: 443, DefaultCertificate: true}}
 		}
