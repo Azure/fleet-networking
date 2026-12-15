@@ -784,17 +784,19 @@ expired or incomplete chains must not be repaired by disabling validation.
 Here, **fail-open** means retaining an existing enabled AFD configuration while
 retrying an observation failure. It never means bypassing authorization,
 certificate validation or private connectivity. **Fail-closed** means requesting
-withdrawal of owned ingress when its configuration or authorization is invalid,
-or, for HTTPS, cannot be verified in the guarded paths below.
+withdrawal of owned ingress for confirmed invalid configuration/authorization
+and the HTTPS safety cases described below.
 
-> **Current HTTPS policy: "retry, while attempting to fail closed," not "retain
-> traffic while retrying transient failures."**
+> **Current HTTPS policy: retry failed Kubernetes/ARM reads without an additional
+> traffic-impacting AFD change solely because of that failure. Confirmed unsafe
+> intent and graph-write failures retain guarded fail-closed handling.**
 
-Read failures remain distinct from detected intent changes, and diagnostics
-classify common causes such as timeouts and throttling. That distinction does
-**not** provide a transient-error exemption from suspension. One error reaching a
-guarded HTTPS path can trigger an attempt; there is no grace period or
-consecutive-failure threshold that preserves traffic first.
+Failed reads are not evidence of revocation. This applies to observation errors,
+including timeouts, throttling, transport errors and read permission failures,
+without guessing retryability from error text. Return the original error and
+retry; do not provision or publish fresh readiness from incomplete observations.
+Existing traffic may continue until reads recover. Successful observations of
+invalid intent remain different from failed observations.
 
 The table assumes an existing owned endpoint and the named reconciliation phase.
 Every suspension attempt remains subject to fresh identity/ownership checks and
@@ -804,25 +806,27 @@ All returned errors continue retrying indefinitely, using the
 
 | Failure scenario | HTTP origins | HTTPS origins |
 |---|---|---|
-| Kubernetes routing/inventory resolution or preparation revalidation fails, including a transient timeout or throttling error | Return the error and retry; the read error alone does not authorize suspension. Existing configuration may continue serving. | Attempt guarded suspension and return the error for retry, even without confirmed invalid intent. |
-| ARM observation fails after provider request preflight, including a transient/read-only failure | Return the error and retry; do not suspend solely for the observation error. | Attempt guarded suspension and return the error for retry; retryability does not preserve traffic first. |
+| Kubernetes routing/inventory resolution or preparation/withdrawal revalidation fails, including a transient timeout or throttling error | Return the error and retry; the read error alone does not authorize suspension. Existing configuration may continue serving. | Same. Even an earlier invalid model does not authorize withdrawal when current revalidation fails. |
+| ARM observation fails after provider request preflight, including a transient/read-only failure | Return the error and retry; do not suspend solely for the observation error. | Same, including reads during disabled staging, origin cleanup and suspension revalidation; do not attempt an additional fallback suspension. |
 | ARM graph write fails or times out | Return the error and retry; the error alone does not trigger an additional suspension. A timed-out write may already have applied. | Attempt guarded suspension and retry; a timeout is not proof that the graph write failed to apply. |
-| A current, same-generation Programmed result fails post-provider intent revalidation | Reject stale readiness and retry; no suspension solely for the read error. | Attempt guarded suspension outside status conflict retries; successful provider readback does not override failed intent revalidation. |
+| A current, same-generation Programmed result encounters a read failure during post-provider intent revalidation | Reject stale readiness and retry; no suspension solely for the read error. | Same. A later failed read cannot undo a write already submitted earlier in the reconciliation. |
+| Post-provider revalidation successfully observes a changed HTTPS model for the same Gateway identity/generation | Discard stale readiness and reconcile current intent. | Revalidate the change and cleanup ownership, then attempt guarded suspension outside status conflict retries. A failed current read or recovered original intent prevents suspension. |
 | Only the Kubernetes status patch conflicts or fails, with otherwise successful intent evaluation | Retry conflicts, and return remaining errors for retry; status persistence alone does not trigger suspension. | Same. A status-write error alone is not the post-provider intent-verification failure described above. |
 | Hub BackendTLSPolicy is missing, invalid, competing or deleting | Not an HTTP backend authorization input. | Withdraw/suspend the affected HTTPS path; never replace it with HTTP. |
 | Gateway is confirmed unprogrammable, no effective routes remain, or AFD inventory shows unsafe configuration | Withdraw/suspend owned ingress after applicable revalidation. HTTP is not fail-open for known-invalid intent. | Withdraw/suspend owned ingress after applicable revalidation. |
 | AFD origin inventory observation returns pending | Wait/retry without suspending solely because inventory is pending. | Attempt suspension if the endpoint is enabled, because excluded-origin absence cannot be verified; already-disabled staging remains asynchronous. |
-| Provider graph budget expires while the caller's context remains active | Return the deadline error for retry; no additional suspension solely for the timeout. | Attempt suspension using a separate bounded provider budget, still limited by the caller's context. |
+| Provider graph budget expires while the caller's context remains active | Return the deadline error for retry; no additional suspension solely for the timeout. | If an ARM read timed out, return the error without additional suspension. A graph-write timeout still triggers guarded suspension using a separate bounded budget limited by the caller's context. |
 | Fresh Gateway identity, cleanup ownership, profile ownership or endpoint identity cannot be verified | Do not issue an unauthorized suspension write; return the error. | Same. Fail-closed intent never permits guessing ownership; existing traffic may continue. |
 | Caller is canceled or its deadline expires before the suspension write | Stop further writes under that context and surface the error. | Same. The separate suspension budget cannot override caller cancellation/deadline. |
 | Required endpoint-disable write is denied or fails | Surface the withdrawal error and retry; existing traffic may continue. | Same. Attempted fail-closed enforcement is not successful enforcement. |
 | Disablement is pending, or ARM reports Disabled but edge propagation is incomplete | Do not claim immediate traffic cessation; verify negative traffic evidence. | Same. `SuspensionPending` and observed Disabled configuration are not instantaneous edge-enforcement proof. |
 | Backend certificate is expired, untrusted or has the wrong name | Not applicable to the HTTP origin hop. | AFD rejects the affected TLS handshake; Fleet readiness is configuration evidence, not certificate-health proof. No HTTP fallback or disabled validation. |
 
-HTTPS deliberately prioritizes isolation over availability in these guarded
-paths. A timeout does not prove that previously valid authorization remains
-valid. There is no selectable last-known-good or bounded-staleness availability
-mode.
+HTTPS retains existing configuration during observation failures rather than
+treating unknown state as confirmed unsafe state. This is not a transactional
+snapshot or a bounded-staleness guarantee: revocations can be delayed for the
+duration of a read outage. Independently confirmed unsafe intent still permits
+guarded withdrawal after the reads needed to authorize it succeed.
 
 Missing, invalid, competing or deleting hub policy withdraws/suspends the affected
 HTTPS path rather than falling back to HTTP. The shared policy applies to the
@@ -834,7 +838,7 @@ origin inventory.
 
 **Guarded suspension is not an unconditional or instantaneous traffic-stop
 guarantee.** Controller-side checks require current Gateway identity/generation,
-hub identity, controller class and cleanup ownership. The provider independently
+hub identity, controller class, current withdrawal intent and cleanup ownership. The provider independently
 verifies profile ownership and endpoint identity before a disable-only write.
 Unknown ownership never authorizes mutation. Some errors occur before the
 suspension guard is established; failed ownership reads, caller cancellation or
@@ -863,7 +867,7 @@ the controller does not abandon the Gateway or switch to an insecure fallback.
 
 | Retry phase | Scheduled error retry |
 |---|---|
-| Initial guarded suspension | Attempt in the failing reconciliation, before waiting for a retry; fresh ownership checks still apply. |
+| Initial guarded suspension for confirmed unsafe intent or a graph-write failure | Attempt in the failing reconciliation, before waiting for a retry; fresh authorization/ownership checks still apply. Read failures alone do not trigger this attempt. |
 | Isolation unconfirmed: disable pending/failed, ownership or inventory cannot be checked, or no fresh Disabled/Absent observation | Exponential delays of 5, 10, 20, then 30 seconds; continue every 30 seconds indefinitely. |
 | Recovery after this attempt observes the owned endpoint Disabled or its roots absent | Exponential delays starting at 5 seconds and capped at 30 minutes; continue every 30 minutes indefinitely once capped. |
 | Non-error asynchronous provisioning or suspension progress | Existing 30-second polling with up to 20% jitter; not an error-backoff streak. |
@@ -874,6 +878,8 @@ intent-revalidation suspension. `SuspensionPending` is insufficient. If a later
 attempt cannot verify isolation, it resets to the short retry schedule.
 Consequently, a long ARM outage that prevents confirming disablement can remain
 on the 30-second cap; it is not automatically moved to 30-minute retries.
+Kubernetes/ARM read failures without fresh isolation evidence also stay on the
+30-second cap indefinitely, without requesting suspension solely for those reads.
 Observed Disabled/Absent is ARM configuration evidence, not instantaneous
 edge-traffic proof.
 

@@ -152,15 +152,21 @@ The existing owned-route suspension/withdrawal path removes delivery authority;
 enforcement failures remain explicit errors and retry rather than claiming
 traffic has stopped. Reconfiguration and Azure edge propagation are asynchronous:
 status publication is not an instantaneous revocation guarantee.
-Failed hub route/namespace reads, intent revalidation failures during preparation
-or withdrawal, pending origin inventory, and read failures during post-provider
-status evaluation also trigger guarded suspension of enabled HTTPS ingress;
-safely disabled staging remains asynchronous. Post-provider suspension runs
-outside status conflict retries and does not depend on successful status
-persistence.
+Failed Kubernetes/ARM reads return reconciliation errors and retry without an
+additional traffic-impacting AFD mutation solely because of the failed read.
+This includes hub route/namespace reads, preparation/withdrawal revalidation,
+ARM inventory/staging/cleanup reads, and post-provider status evaluation.
+Existing traffic may continue during the outage; incomplete observations do not
+authorize provisioning or fresh readiness. A later failed read cannot undo an
+earlier write, and Kubernetes/ARM reads are not an atomic snapshot.
+Successfully observed pending origin inventory still triggers guarded suspension
+of enabled HTTPS ingress; safely disabled staging remains asynchronous.
 A missing or changed HTTPS model after a successfully Programmed result for the
-same Gateway UID/generation is an intent change even without a read error, and
-uses the same guarded suspension path.
+same Gateway UID/generation is a confirmed intent change. Revalidate that change
+and ownership before suspension; failed current reads or recovered original
+intent prevent withdrawal. Post-provider suspension runs outside status conflict
+retries and does not depend on successful status persistence. Graph-write
+failures, including ambiguous write timeouts, retain guarded safety suspension.
 An owned-but-unready profile also requires checking endpoint isolation, and a
 busy stale-origin operation cannot stand in for origin removal. Fresh provisioning
 without an endpoint remains asynchronous.
@@ -171,7 +177,8 @@ and the
 [unconditional HTTP/HTTPS support and test selection](../howtos/gateway-api-afd-configuration.md#http-and-https-support-and-test-selection).
 
 Reconciliation errors retry indefinitely, with no attempt limit or overall
-outage timeout. The first guarded suspension remains immediate. Error backoff
+outage timeout. Guarded suspension for confirmed unsafe intent or write errors
+remains immediate; failed reads alone no longer trigger it. Error backoff
 starts at 5 seconds and caps at 30 seconds while isolation is unconfirmed; only
 freshly observed Disabled/Absent evidence permits exponential recovery delays
 capped at 30 minutes. Losing that evidence resets short retries. Normal
@@ -251,7 +258,7 @@ proposal; subscription, resource group and operation scope need explicit approva
 | Withdrawal and cleanup | No HTTP forwarding/redirect, sustained negative HTTPS evidence after hub-policy deletion, owned cleanup and unchanged baseline MCS membership |
 | Lifecycle and isolation | Existing source discovery, member removal, private-origin drift and ownership failures retain exact isolation or explicit withdrawal/error behavior |
 | Rotation/recovery | Same-name renewal, dual-name migration, policy recreation and controller restart tested without stale authority or unrelated deletion |
-| Outage retry scheduling | Immediate guarded suspension; short unconfirmed-isolation retries; isolated recovery grows to a 30-minute interval without an attempt limit; success resets and watch events bypass the delay |
+| Outage retry scheduling | Failed reads retry without additional uncertainty-triggered suspension; confirmed unsafe intent/write failures retain guarded suspension; short unconfirmed-isolation retries and isolated recovery capped at 30 minutes continue indefinitely; success resets and watch events bypass the delay |
 | HTTP compatibility | AFD-disabled startup/install without policy CRD; AFD-enabled HTTP-only hubs retain the policy dependency and explicit HTTP listener behavior |
 
 Offline tests cover resolver/controller/model/provider contracts, real envtest
