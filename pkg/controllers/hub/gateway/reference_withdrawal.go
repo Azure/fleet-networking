@@ -65,7 +65,7 @@ func (r *Reconciler) suspendDeniedReferences(ctx context.Context, gateway *gatew
 		staging.err = err
 		return staging, errors.Join(scanErr, validationErr, err)
 	}
-	owner, err := r.lockedOwner(current, hubUID)
+	owner, err := r.boundOwner(current, hubUID)
 	if err != nil {
 		staging.err = err
 		return staging, errors.Join(scanErr, validationErr, err)

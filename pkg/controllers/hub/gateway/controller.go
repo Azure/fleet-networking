@@ -23,14 +23,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
-	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
@@ -208,21 +206,13 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 	secure := isHTTPSGateway(gateway)
 	var candidate *gatewaymodel.GlobalGateway
 	accepted := gatewayAcceptance(gateway, class)
-	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
+	config, configErr := resolveGatewayConfig(gateway)
 	model := gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
 	if configErr == nil {
 		model.ResourceGroup = config.ResourceGroup
 		model.WAFPolicyID = config.WAFPolicyID
 	}
 	resolveListeners(gateway, &model, &accepted)
-	if meta.FindStatusCondition(gateway.Status.Conditions, scopeCondition) != nil || controllerutil.ContainsFinalizer(gateway, objectmeta.GatewayAFDCleanupFinalizer) {
-		group, err := boundDesiredGroup(gateway)
-		if err != nil {
-			configErr = err
-		} else {
-			model.ResourceGroup = group
-		}
-	}
 	if configErr != nil {
 		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), configErr.Error()
 	}

@@ -73,7 +73,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		// on every status retry. This is not a transactional Kubernetes/ARM snapshot.
 		current, err := r.currentProvisioningIntent(ctx, gateway, *model, staging.owner.HubUID)
 		if err == nil {
-			_, err = r.lockedOwner(current, staging.owner.HubUID)
+			_, err = r.boundOwner(current, staging.owner.HubUID)
 		}
 		if err == nil && !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 			err = fmt.Errorf("Gateway cleanup ownership was lost during HTTP provisioning")
@@ -238,5 +238,5 @@ func (r *Reconciler) unprogrammableOwner(ctx context.Context, gateway *gatewayv1
 	if err := ctx.Err(); err != nil {
 		return frontdoor.GatewayOwner{}, err
 	}
-	return r.lockedOwner(current, hubUID)
+	return r.boundOwner(current, hubUID)
 }

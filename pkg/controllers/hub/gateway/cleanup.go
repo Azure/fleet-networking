@@ -34,7 +34,7 @@ func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (
 	if hub.UID == "" {
 		return ctrl.Result{}, fmt.Errorf("hub kube-system Namespace UID is required for AFD cleanup")
 	}
-	owner, err := r.lockedOwner(gateway, string(hub.UID))
+	owner, err := r.boundOwner(gateway, string(hub.UID))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -64,7 +64,7 @@ func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (
 			!controllerutil.ContainsFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer) {
 			return nil
 		}
-		currentOwner, err := r.lockedOwner(&current, string(hub.UID))
+		currentOwner, err := r.boundOwner(&current, string(hub.UID))
 		if err != nil {
 			return err
 		}

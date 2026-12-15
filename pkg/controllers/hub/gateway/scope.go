@@ -12,9 +12,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"go.goms.io/fleet-networking/pkg/annotations"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
@@ -66,6 +68,19 @@ func recordedScope(g *gatewayv1.Gateway) (scopeBinding, error) {
 	return b, nil
 }
 
+func resolveGatewayConfig(gateway *gatewayv1.Gateway) (annotations.GatewayConfig, error) {
+	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
+	if meta.FindStatusCondition(gateway.Status.Conditions, scopeCondition) != nil ||
+		controllerutil.ContainsFinalizer(gateway, objectmeta.GatewayAFDCleanupFinalizer) {
+		group, err := boundDesiredGroup(gateway)
+		if err != nil {
+			return annotations.GatewayConfig{}, err
+		}
+		config.ResourceGroup = group
+	}
+	return config, configErr
+}
+
 func boundDesiredGroup(g *gatewayv1.Gateway) (string, error) {
 	group := g.Annotations[annotations.AFDResourceGroupAnnotation]
 	b, err := recordedScope(g)
@@ -78,7 +93,9 @@ func boundDesiredGroup(g *gatewayv1.Gateway) (string, error) {
 	return b.Owner.ResourceGroup, nil
 }
 
-func (r *Reconciler) lockedOwner(g *gatewayv1.Gateway, hubUID string) (frontdoor.GatewayOwner, error) {
+// boundOwner returns the recorded owner after verifying the Gateway identity,
+// configured subscription, and current hub identity.
+func (r *Reconciler) boundOwner(g *gatewayv1.Gateway, hubUID string) (frontdoor.GatewayOwner, error) {
 	b, err := recordedScope(g)
 	if err != nil {
 		return frontdoor.GatewayOwner{}, err

@@ -60,7 +60,7 @@ func (r *Reconciler) prepareProvisioning(ctx context.Context, gateway *gatewayv1
 				return err
 			}
 		}
-		if _, err := r.lockedOwner(current, hubUID); err != nil {
+		if _, err := r.boundOwner(current, hubUID); err != nil {
 			return err
 		}
 		if controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
@@ -84,7 +84,7 @@ func (r *Reconciler) prepareProvisioning(ctx context.Context, gateway *gatewayv1
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 		return frontdoor.GatewayOwner{}, fmt.Errorf("Gateway cleanup finalizer was not observed after persistence")
 	}
-	return r.lockedOwner(current, hubUID)
+	return r.boundOwner(current, hubUID)
 }
 
 func (r *Reconciler) provisioningHubUID(ctx context.Context) (string, error) {

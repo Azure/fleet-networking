@@ -59,5 +59,5 @@ func (r *Reconciler) suspensionOwner(ctx context.Context, gateway *gatewayv1.Gat
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
 		return frontdoor.GatewayOwner{}, fmt.Errorf("existing Gateway cleanup finalizer is required before endpoint suspension")
 	}
-	return r.lockedOwner(current, hubUID)
+	return r.boundOwner(current, hubUID)
 }

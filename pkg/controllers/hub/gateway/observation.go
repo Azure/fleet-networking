@@ -68,7 +68,7 @@ func (r *Reconciler) readOrigins(ctx context.Context, gateway *gatewayv1.Gateway
 	if hub.UID == "" {
 		return frontdoor.PrivateOriginsObservation{}, fmt.Errorf("hub kube-system Namespace UID is required for AFD observation")
 	}
-	owner, err := r.lockedOwner(gateway, string(hub.UID))
+	owner, err := r.boundOwner(gateway, string(hub.UID))
 	if err != nil {
 		return frontdoor.PrivateOriginsObservation{}, err
 	}
