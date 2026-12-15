@@ -42,9 +42,8 @@ func BuildBackendRequests(model gatewaymodel.GlobalGateway) (BackendRequests, er
 	if err != nil {
 		return BackendRequests{}, err
 	}
-	if model.WAFPolicyID != "" {
-		// Do not turn declared protection into an unprotected configuration.
-		return BackendRequests{}, fmt.Errorf("WAF association is not implemented")
+	if err := validateWAFPolicyID(model.WAFPolicyID); err != nil {
+		return BackendRequests{}, err
 	}
 	requests := BackendRequests{ProfileName: plan.ProfileName}
 	for _, group := range plan.OriginGroups {

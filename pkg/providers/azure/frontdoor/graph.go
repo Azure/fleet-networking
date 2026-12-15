@@ -22,25 +22,27 @@ const (
 // HTTPPreviewCapacity counts generated resources, not input HTTPRoute objects.
 // Rule sets, rules and custom domains are zero in the gated root-path subset.
 type HTTPPreviewCapacity struct {
-	Profiles      int
-	Endpoints     int
-	OriginGroups  int
-	Origins       int
-	Routes        int
-	RuleSets      int
-	Rules         int
-	CustomDomains int
+	Profiles         int
+	Endpoints        int
+	OriginGroups     int
+	Origins          int
+	Routes           int
+	RuleSets         int
+	Rules            int
+	CustomDomains    int
+	SecurityPolicies int
 }
 
 // HTTPPreviewRequests is the complete, initially disabled root-path resource
 // graph. It is not write authorization: platform proof gates, persisted ownership
 // and dependency-ordered operations remain required before Azure mutation.
 type HTTPPreviewRequests struct {
-	Roots     RootRequests
-	Backends  BackendRequests
-	RouteName string
-	Route     armcdn.Route
-	Capacity  HTTPPreviewCapacity
+	Roots       RootRequests
+	Backends    BackendRequests
+	RouteName   string
+	Route       armcdn.Route
+	Capacity    HTTPPreviewCapacity
+	WAFPolicyID string
 }
 
 // PreflightHTTPPreviewRouting rejects intent outside the approved initial
@@ -51,8 +53,8 @@ func PreflightHTTPPreviewRouting(model gatewaymodel.GlobalGateway) error {
 	if err != nil {
 		return err
 	}
-	if normalized.WAFPolicyID != "" {
-		return fmt.Errorf("WAF association is not implemented")
+	if err := validateWAFPolicyID(normalized.WAFPolicyID); err != nil {
+		return err
 	}
 	if len(normalized.Listeners) != 1 || normalized.Listeners[0].Hostname != "" {
 		return fmt.Errorf("AFD execution subset requires one unrestricted HTTP/80 listener; hostname routing is not implemented")
@@ -108,8 +110,13 @@ func BuildHTTPPreviewRequests(scope ResourceScope, owner GatewayOwner,
 	if model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS {
 		protocol, forwarding = armcdn.AFDEndpointProtocolsHTTPS, armcdn.ForwardingProtocolHTTPSOnly
 	}
+	securityPolicies := 0
+	if model.WAFPolicyID != "" {
+		securityPolicies = 1
+	}
 	return HTTPPreviewRequests{
 		Roots: roots, Backends: backends, RouteName: resourceName("fleet-route", owner.UID),
+		WAFPolicyID: model.WAFPolicyID,
 		// Omit cache, origin path, rule sets and custom domains: preserve path/query/Host.
 		Route: armcdn.Route{Properties: &armcdn.RouteProperties{
 			EnabledState: ptr.To(armcdn.EnabledStateDisabled),
@@ -124,6 +131,7 @@ func BuildHTTPPreviewRequests(scope ResourceScope, owner GatewayOwner,
 		}},
 		Capacity: HTTPPreviewCapacity{
 			Profiles: 1, Endpoints: 1, OriginGroups: 1, Origins: len(group.Origins), Routes: 1,
+			SecurityPolicies: securityPolicies,
 		},
 	}, nil
 }

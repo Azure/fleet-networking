@@ -35,6 +35,44 @@ import (
 
 const httpPreviewHostname = "observed.azurefd.net"
 
+func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
+	const annotation = "networking.fleet.azure.com/afd-waf-policy-id"
+	const policyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
+	for _, removing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removing=%t", removing), func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := httpControllerFixture(t)
+			gateway.Annotations = map[string]string{annotation: policyID}
+			if err := c.Update(ctx, gateway); err != nil {
+				t.Fatal(err)
+			}
+			provider.during = func() {
+				provider.during = nil
+				var current gatewayv1.Gateway
+				if err := c.Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
+					t.Fatal(err)
+				}
+				if removing {
+					delete(current.Annotations, annotation)
+				} else {
+					current.Annotations[annotation] = policyID + "-replacement"
+				}
+				if err := c.Update(ctx, &current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := graphMetricSamples(t, testWAFSuspensionOperation, "")
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
+			if !errors.Is(err, errProvisioningIntentChanged) || provider.calls != 1 || provider.withdrawals != 1 {
+				t.Fatalf("annotation-only WAF change reused stale protection: err=%v calls=%d withdrawals=%d",
+					err, provider.calls, provider.withdrawals)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, false)
+			assertGraphMetricDelta(t, before, graphMetricSamples(t, testWAFSuspensionOperation, ""), 1)
+		})
+	}
+}
+
 type fakeHTTPProvisioner struct {
 	fakeGraphStager
 	progress    frontdoor.HTTPPreviewProvisioningResult

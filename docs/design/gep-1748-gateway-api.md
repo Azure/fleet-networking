@@ -103,7 +103,7 @@ Origin-group creation explicitly supplies the required load-balancing settings:
 sample size 4, successful samples required 3, and additional latency 50 ms.
 These are creation defaults only; observed load-balancing settings remain
 unmanaged and are not reset by subsequent probe/session-policy updates.
-It also paginates profile custom domains, rule sets, security policies and secrets,
+It also paginates profile custom domains, rule sets and secrets,
 requiring explicitly empty resource arrays on every page. Missing/null arrays,
 any returned item (including nil records), and SDK errors block verification.
 Only an exact final inventory reports `inventoryVerified=true`. Pending desired
@@ -114,7 +114,10 @@ unsupported assets, not an atomic configuration snapshot or traffic readiness.
 The inventory clients
 must be initialized before any staging writes; future enablement requires
 profile-scoped read/list access to these collections, not Key Vault secret access
-or external WAF/certificate mutation privileges. These resource features,
+or external WAF/certificate mutation privileges. WAF security policies are now
+checked against the single expected owned association described in
+[Optional WAF](#optional-waf), rather than requiring an empty collection.
+Other resource features,
 automatic migration and broader stale-resource cleanup remain separate work.
 
 After complete desired convergence and all inventory checks, the injected path
@@ -203,7 +206,8 @@ disabled endpoint is not live datapath-enforcement evidence.
 
 The approved initial Azure execution subset is one unrestricted HTTP/80
 listener, only root PathPrefix `/` matches and one logical ServiceImport port
-across all rules, with no filters or WAF. Pure construction now produces one
+across all rules, with no filters. Optional existing WAF attachment extends this
+subset as described below. Pure construction now produces one
 Premium profile, one disabled endpoint, one private origin group with the
 selected members and one disabled `/*` HTTP route linked only to the default
 AFD hostname. Caching, HTTPS redirects, rewrites, rule sets and custom domains
@@ -1005,12 +1009,25 @@ Behavior:
 
 - Absence means no WAF security-policy association.
 - The controller attaches the existing policy; it does not create or modify policy rules.
-- The controller validates the resource ID shape, policy accessibility, and SKU compatibility.
+- The controller validates the resource ID shape locally; ARM validates linked-policy
+  existence, accessibility and Premium compatibility during association writes.
 - Removing the annotation removes only the association, not the WAF policy.
 - Deleting the Gateway never deletes an externally managed WAF policy.
 - Policy detection/prevention mode remains owned by the WAF policy resource.
 
 This keeps security policy lifecycle separate from application routing lifecycle.
+
+The existing AFD provider now reconciles a `fleet-waf` security-policy child,
+associating the external policy with the owned default endpoint domain and `/*`.
+No new provider or CRD is introduced. Inventory must contain exactly the expected
+association, with successful provisioning and deployment, before activation or
+readiness. Adding/replacing/removing WAF suspends ingress before association
+mutation. Protection uncertainty on a WAF-enabled Gateway requests guarded
+suspension rather than serving an unprotected fallback. Empty-route withdrawal
+also removes only the owned association; profile finalization never deletes the
+external policy. The policy's own enabled state and rule semantics remain the
+security owner's responsibility. These paths are tested offline; no live Azure
+permissions, propagation or WAF blocking behavior is established by those tests.
 
 ## SFI-NS253 alignment for AFD, WAF, and PLS
 

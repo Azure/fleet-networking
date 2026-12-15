@@ -42,6 +42,7 @@ const (
 	graphReconcileHTTP            = "reconcile_http"
 	graphSuspendInvalid           = "suspend_invalid"
 	graphSuspendUncertainTLS      = "suspend_uncertain_tls"
+	graphSuspendUncertainWAF      = "suspend_uncertain_waf"
 	afdRequestTimedOut            = "request timed out"
 )
 
@@ -106,9 +107,13 @@ func logGatewayStaging(ctx context.Context, staging *gatewayStaging, err error) 
 		"stagingPendingApprovals", len(result.Route.Backends.Origins.PendingApprovals))
 }
 
-func logGatewayTLSSuspension(ctx context.Context, result frontdoor.EndpointSuspensionResult, cause, err error) {
-	logGatewayOperationFailure(ctx, graphSuspendUncertainTLS, err)
-	klog.FromContext(ctx).V(2).Info("AFD TLS safety suspension progress", "state", result.State,
+func logGatewayProtectionSuspension(ctx context.Context, operation string, result frontdoor.EndpointSuspensionResult, cause, err error) {
+	logGatewayOperationFailure(ctx, operation, err)
+	message := "AFD TLS safety suspension progress"
+	if operation == graphSuspendUncertainWAF {
+		message = "AFD WAF safety suspension progress"
+	}
+	klog.FromContext(ctx).V(2).Info(message, "state", result.State,
 		"cause", afdFailureCause(cause), "failed", err != nil)
 }
 

@@ -20,7 +20,8 @@ type DisabledGraphStagingResult struct {
 	Roots RootProvisioningResult
 	Route RouteProvisioningResult
 	// InventoryVerified covers supported membership/convergence and empty
-	// unsupported domain/rule-set/security-policy/secret collections, not readiness.
+	// unsupported domain/rule-set/secret collections and the expected WAF association,
+	// not readiness.
 	InventoryVerified bool
 	// StaleOriginsPending counts observed extras awaiting verified cleanup.
 	StaleOriginsPending int
@@ -61,6 +62,14 @@ func (p *RouteProvisioner) StageDisabledGraph(ctx context.Context, owner Gateway
 		// Later collection reads must prove both membership and managed convergence.
 		stale, err := p.observeSupportedInventory(ctx, owner, model, graph)
 		if err != nil {
+			var change *wafPolicyChange
+			if errors.As(err, &change) {
+				if err := p.reconcileWAFPolicy(ctx, owner, graph, change); err != nil {
+					return DisabledGraphStagingResult{}, err
+				}
+				result.Diagnostic = change.Error()
+				return result, ctx.Err()
+			}
 			if errors.Is(err, errInventoryPending) {
 				result.Diagnostic = err.Error()
 				return result, ctx.Err()

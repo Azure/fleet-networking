@@ -60,7 +60,7 @@ type armReadError struct{ error }
 func (e *armReadError) Unwrap() error { return e.error }
 
 // ReconcileHTTPPreview maintains the gated private HTTP graph with at most one
-// graph write and a 30-second graph budget, without LRO polling. HTTPS errors,
+// graph write and a 30-second graph budget, without LRO polling. TLS/WAF errors,
 // except failed ARM reads, trigger separately bounded safety suspension.
 // Callers must first persist cleanup ownership/finalizers and revalidate current
 // authorization. The enabled manager injects this lifecycle; live platform and
@@ -83,8 +83,8 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	suspensionCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	secure := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
-	defer p.suspendUnverifiedTLS(suspensionCtx, owner, secure, &result, &reconcileErr)
+	secure := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS || model.WAFPolicyID != ""
+	defer p.suspendUnverifiedProtection(suspensionCtx, owner, secure, &result, &reconcileErr)
 	profile, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
 	if err != nil {
 		return HTTPPreviewProvisioningResult{}, err
@@ -126,6 +126,16 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	}
 	_, err = p.observeHTTPInventoryWithTopology(ctx, owner, model, graph, endpointState, routeState, true)
 	if err != nil {
+		var wafChange *wafPolicyChange
+		if errors.As(err, &wafChange) {
+			if endpointState == armcdn.EnabledStateEnabled {
+				return p.suspendHTTPPreview(ctx, owner, wafChange.Error())
+			}
+			if err := p.reconcileWAFPolicy(ctx, owner, graph, wafChange); err != nil {
+				return HTTPPreviewProvisioningResult{}, err
+			}
+			return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, ctx.Err()
+		}
 		var change *originTopologyChange
 		if errors.As(err, &change) {
 			return p.reconcileOriginTopology(ctx, owner, model, graph, endpointState, change)
@@ -171,7 +181,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 		EndpointHostName: *endpoint.Properties.HostName}, nil
 }
 
-func (p *RouteProvisioner) suspendUnverifiedTLS(ctx context.Context, owner GatewayOwner, secure bool,
+func (p *RouteProvisioner) suspendUnverifiedProtection(ctx context.Context, owner GatewayOwner, secure bool,
 	result *HTTPPreviewProvisioningResult, reconcileErr *error) {
 	var readErr *armReadError
 	// No unsafe state was proved by a failed read; leave AFD unchanged and retry.
@@ -179,7 +189,7 @@ func (p *RouteProvisioner) suspendUnverifiedTLS(ctx context.Context, owner Gatew
 		return
 	}
 	suspension, err := p.SuspendEndpoint(ctx, owner)
-	*result = HTTPPreviewProvisioningResult{State: HTTPPreviewSuspending, Suspension: suspension, Diagnostic: "TLS isolation/configuration could not be verified"}
+	*result = HTTPPreviewProvisioningResult{State: HTTPPreviewSuspending, Suspension: suspension, Diagnostic: "TLS/WAF protection could not be verified"}
 	*reconcileErr = errors.Join(*reconcileErr, err)
 }
 

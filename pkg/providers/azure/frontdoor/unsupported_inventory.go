@@ -7,6 +7,7 @@ package frontdoor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
@@ -29,18 +30,19 @@ func (p *RouteProvisioner) verifyUnsupportedInventory(ctx context.Context, graph
 		}); err != nil {
 		return err
 	}
-	if err := verifyEmptyProfileCollection(ctx, "security policies",
-		p.policies.NewListByProfilePager(scope.ResourceGroup, profile, nil),
-		func(page armcdn.SecurityPoliciesClientListByProfileResponse) (int, bool) {
+	wafErr := p.verifyWAFPolicyInventory(ctx, graph)
+	var change *wafPolicyChange
+	if wafErr != nil && !errors.As(wafErr, &change) {
+		return wafErr
+	}
+	if err := verifyEmptyProfileCollection(ctx, "secrets",
+		p.secrets.NewListByProfilePager(scope.ResourceGroup, profile, nil),
+		func(page armcdn.SecretsClientListByProfileResponse) (int, bool) {
 			return len(page.Value), page.Value != nil
 		}); err != nil {
 		return err
 	}
-	return verifyEmptyProfileCollection(ctx, "secrets",
-		p.secrets.NewListByProfilePager(scope.ResourceGroup, profile, nil),
-		func(page armcdn.SecretsClientListByProfileResponse) (int, bool) {
-			return len(page.Value), page.Value != nil
-		})
+	return wafErr
 }
 
 func verifyEmptyProfileCollection[T any](ctx context.Context, collection string, pager *runtime.Pager[T],

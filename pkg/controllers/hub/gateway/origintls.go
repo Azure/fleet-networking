@@ -204,8 +204,7 @@ func (r *Reconciler) tlsPolicyAttached(ctx context.Context, gateway *gatewayv1.G
 			len(gateway.Spec.Addresses) != 0 || gateway.Spec.Infrastructure != nil {
 			continue
 		}
-		config, err := annotations.ParseGatewayConfig(gateway.Annotations)
-		if err != nil || config.WAFPolicyID != "" {
+		if _, err := annotations.ParseGatewayConfig(gateway.Annotations); err != nil {
 			continue
 		}
 		classKey := string(gateway.Spec.GatewayClassName)

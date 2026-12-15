@@ -43,9 +43,11 @@
 > Host/probe behavior, withdrawal and cleanup must still be proven in a separately
 > authorized run before release or operational-readiness claims.
 > Hostname/custom-domain routing, Exact/non-root paths, multiple
-> logical backends, filters and WAF association remain outside that execution
+> logical backends and filters remain outside that execution
 > subset and are explicitly left unprogrammed. The hostname-based examples
 > below still describe the future contract, not a working deployment today.
+> Optional existing WAF policy association is implemented for the generated
+> default endpoint domain; live WAF enforcement remains separately unverified.
 
 The Gateway controller shares the platform Azure cloud-config read/write rate
 limits across its AFD clients. Local token exhaustion waits within the existing
@@ -436,6 +438,33 @@ The controller creates only the AFD security-policy association; it does not
 create, modify, or delete the external WAF policy. Removing the annotation
 removes only the AFD association.
 
+The controller manages a `fleet-waf` security-policy child of the owned AFD
+profile, covering the generated endpoint domain and all paths (`/*`). This
+works with the supported HTTP and HTTPS listener subsets; custom domains
+remain unsupported. Before creating, replacing or removing an association,
+Fleet observes ingress Disabled, so these changes can interrupt traffic.
+Requested protection must have matching configuration and observed
+`Succeeded` provisioning and deployment before ingress is activated or
+`Programmed=True` is published. Pending/failed association operations never
+fall back to an unprotected configuration.
+
+The hub identity needs security-policy read/write/delete permissions under the
+AFD profile and permission to read and associate the referenced WAF policy,
+including when it is in another resource group. ARM validates linked-policy
+existence, access and Premium compatibility when the association is submitted;
+errors are surfaced in reconciliation and Gateway status. No WAF definition
+write/delete permission is needed. The security owner controls policy enablement,
+rules and Detection/Prevention mode; association readiness does not prove that
+requests are blocked. Verify actual enforcement in an authorized live test.
+
+To explicitly opt out of WAF, remove the annotation:
+
+```bash
+kubectl --context "${HUB_CONTEXT}" \
+  --namespace "${NAMESPACE}" annotate gateway store-private-global \
+  networking.fleet.azure.com/afd-waf-policy-id-
+```
+
 ### 4. Approve the AFD private endpoint connections
 
 **Actor:** Network or security owner
@@ -749,7 +778,7 @@ spec:
 
 Use the generated AFD hostname, not a custom client hostname. This first subset
 has one HTTPS listener, the root prefix and one logical backend/port; hostname
-restrictions, WAF association, filters, custom edge certificates/domains and
+restrictions, filters, custom edge certificates/domains and
 additional routing forms remain unsupported.
 Listener-provided certificates and client-certificate authentication (mTLS) are
 not implemented. Fleet rejects nonempty listener `tls.certificateRefs` and any
