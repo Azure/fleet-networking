@@ -25,7 +25,8 @@ broader future contract shown in some configuration examples.
 | Other matching | No header, query-parameter or method matching |
 | Backends | Exactly one `networking.fleet.azure.com/ServiceImport` backend per rule; all rules must use the same logical backend and port. Multiple eligible member origins behind that backend are supported |
 | Backend namespaces | ServiceImport must be in the HTTPRoute namespace; cross-namespace backend references are rejected even with a ReferenceGrant. Cross-namespace HTTPRoute-to-Gateway attachment remains controlled by listener `allowedRoutes` |
-| Route features | No filters, timeouts, retries or session persistence; no WAF association |
+| Route features | No filters, timeouts, retries or session persistence |
+| WAF | Optional existing Premium-compatible WAF policy through the Gateway `networking.fleet.azure.com/afd-waf-policy-id` annotation; covers the default endpoint domain and all paths |
 | Origin topology | AFD Premium with Private Link to member internal load balancers only; no AFD Standard or public origins |
 | Private Link approval | Requires an authorized PLS owner; the controller does not approve connections |
 
@@ -97,8 +98,14 @@ Before enabling AFD, the platform operator must:
 3. Grant appropriate Azure access in the configured scope: profile/endpoint/
    origin-group/origin/route read and lifecycle writes, scoped stale-origin and
    owned-profile deletion, and list/read access to profile custom-domain/rule-set/
-   security-policy/secret collections for unsupported-resource checks. The
-   controller neither mutates those unsupported collections nor approves PLS
+   security-policy/secret collections for inventory checks. Optional WAF also
+   requires security-policy lifecycle writes and linked-policy read/association
+   permission; the external WAF policy remains security-owner managed. See the
+   [WAF configuration guide](../../docs/howtos/gateway-api-afd-configuration.md#3-optionally-attach-waf-to-the-private-gateway).
+   WAF changes suspend ingress until the expected association (or its explicit
+   removal) is observed; requested WAF requires Succeeded provisioning/deployment
+   before activation. Live enforcement is separately unverified. The controller
+   neither mutates other unsupported collections nor approves PLS
    connections, creates PLS resources or manages external WAF/Key Vault assets.
    Kubernetes RBAC does not grant Azure access; credential construction is not an
    authentication/authorization proof. Use an exclusively controller-managed

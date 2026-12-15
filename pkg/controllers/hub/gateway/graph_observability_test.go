@@ -37,6 +37,7 @@ const (
 	testReconcileOperation     = "reconcile_http"
 	testInvalidOperation       = "suspend_invalid"
 	testTLSSuspensionOperation = "suspend_uncertain_tls"
+	testWAFSuspensionOperation = "suspend_uncertain_waf"
 	graphOwnershipEvent        = "Warning AFDGraphOperationOwnershipConflict"
 	graphStagingEvent          = "Warning AFDDisabledGraphStagingFailed"
 	graphSuspensionEvent       = "Warning AFDEndpointSuspensionFailed"
@@ -264,7 +265,7 @@ func graphMetricSamples(t *testing.T, operation, outcome string) observationSamp
 			}
 			op, result := metric.Label[0].GetValue(), metric.Label[1].GetValue()
 			switch op {
-			case testStageOperation, testEmptyOperation, testDeniedOperation, testReconcileOperation, testInvalidOperation, testTLSSuspensionOperation:
+			case testStageOperation, testEmptyOperation, testDeniedOperation, testReconcileOperation, testInvalidOperation, testTLSSuspensionOperation, testWAFSuspensionOperation:
 			default:
 				t.Fatalf("unexpected operation label %q", op)
 			}

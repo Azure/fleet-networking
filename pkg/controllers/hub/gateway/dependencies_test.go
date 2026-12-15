@@ -270,7 +270,15 @@ func TestGatewayDoesNotIgnoreDeclaredWAFProtection(t *testing.T) {
 	}
 	programmed := meta.FindStatusCondition(gateway.Status.Conditions, "Programmed")
 	if programmed == nil || programmed.Status != metav1.ConditionFalse ||
-		!strings.Contains(programmed.Message, "WAF association is not implemented") || len(gateway.Status.Addresses) != 0 {
+		!strings.Contains(programmed.Message, "convergence") || len(gateway.Status.Addresses) != 0 {
 		t.Fatalf("declared WAF protection was silently ignored: %#v", gateway.Status)
+	}
+	var class gatewayv1.GatewayClass
+	if err := c.Get(ctx, client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
+		t.Fatal(err)
+	}
+	model, err := r.resolve(ctx, gateway, &class)
+	if err != nil || model == nil || model.WAFPolicyID != gateway.Annotations["networking.fleet.azure.com/afd-waf-policy-id"] {
+		t.Fatalf("WAF policy did not reach provider intent: %+v, %v", model, err)
 	}
 }

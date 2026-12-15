@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
@@ -109,15 +110,16 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	return staging, staging.err
 }
 
-// Loss of TLS inventory must not leave an owned endpoint serving indefinitely.
+// Loss of TLS/WAF inventory must not leave an owned endpoint serving indefinitely.
 // Current UID/generation, class controller, hub identity and finalizer still gate
 // suspension; uncertainty never authorizes provisioning or adopting resources.
 func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
 	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
 	// not just the supported single-listener shape.
-	if r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+	_, requiresWAF := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	if r.HTTPProvisioner == nil || (!requiresWAF && !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
 		return listener.Protocol == gatewayv1.HTTPSProtocolType
-	}) {
+	})) {
 		return nil, cause
 	}
 	hubUID, err := r.provisioningHubUID(ctx)
@@ -134,8 +136,12 @@ func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv
 	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}
 	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
-	r.recordGraphOperation(current, graphSuspendUncertainTLS, time.Since(start), suspendErr)
-	logGatewayTLSSuspension(ctx, suspension, cause, suspendErr)
+	operation := graphSuspendUncertainTLS
+	if requiresWAF {
+		operation = graphSuspendUncertainWAF
+	}
+	r.recordGraphOperation(current, operation, time.Since(start), suspendErr)
+	logGatewayProtectionSuspension(ctx, operation, suspension, cause, suspendErr)
 	staging := &gatewayStaging{uid: current.UID, generation: current.Generation, invalid: true, suspension: &suspension, err: suspendErr}
 	return staging, errors.Join(cause, suspendErr)
 }

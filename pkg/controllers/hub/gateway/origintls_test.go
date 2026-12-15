@@ -888,7 +888,7 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 		errors.New("suspension denied"), errors.New("status patch denied")
 	for _, tt := range []struct {
 		name                            string
-		policy, http, conflict          bool
+		policy, http, waf, conflict     bool
 		denied, recoverOnRetry          bool
 		loseFinalizer, changeGeneration bool
 		failAt                          int
@@ -900,6 +900,7 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 		{name: "status conflict", policy: true, conflict: true, failAt: 2},
 		{name: "status patch denied", patchErr: patchDenied, failAt: 2},
 		{name: "HTTP unchanged", http: true, failAt: 2},
+		{name: "WAF HTTP ready revalidation", http: true, waf: true, failAt: 2},
 		{name: "finalizer lost", failAt: 2, loseFinalizer: true},
 		{name: "generation changed", failAt: 2, changeGeneration: true},
 		{name: "suspension denied", denied: true, failAt: 2},
@@ -910,6 +911,14 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if tt.http {
 				c, gateway, _, r, provider = httpControllerFixture(t)
+			}
+			if tt.waf {
+				gateway.Annotations = map[string]string{
+					"networking.fleet.azure.com/afd-waf-policy-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf",
+				}
+				if err := c.Update(ctx, gateway); err != nil {
+					t.Fatal(err)
+				}
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(ctx, request); err != nil {
@@ -956,7 +965,7 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 				t.Fatalf("post-provider failure was lost or provisioning repeated: err=%v reads=%d calls=%d", err, reads, provider.calls)
 			}
 			wantWithdrawals := 0
-			if !tt.http && !tt.loseFinalizer && !tt.changeGeneration {
+			if (!tt.http || tt.waf) && !tt.loseFinalizer && !tt.changeGeneration {
 				wantWithdrawals = 1
 			}
 			if provider.withdrawals != wantWithdrawals || (tt.conflict && patches != 2) {

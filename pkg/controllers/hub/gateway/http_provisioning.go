@@ -33,10 +33,10 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		return false, nil
 	}
 	if model == nil || !reflect.DeepEqual(*model, staging.model) {
-		// HTTP discards stale results and reconciles again; programmed HTTPS must also
-		// request guarded suspension because the mismatch may reflect TLS revocation.
+		// Unprotected HTTP discards stale results. TLS/WAF intent changes also
+		// request guarded suspension because protection may have been revoked.
 		if staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
-			isHTTPSModel(staging.model) {
+			(isHTTPSModel(staging.model) || staging.model.WAFPolicyID != "" || (model != nil && model.WAFPolicyID != "")) {
 			return false, errProvisioningIntentChanged
 		}
 		return false, nil
