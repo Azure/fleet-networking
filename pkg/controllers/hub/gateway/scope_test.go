@@ -73,7 +73,7 @@ func TestResumeBindingAfterFinalizerWriteFailed(t *testing.T) {
 		t.Fatalf("missing durable binding after interruption: binding=%v finalizers=%v err=%v", binding, gw.Finalizers, err)
 	}
 	restarted := Reconciler{Client: c, APIReader: c, SubscriptionID: r.SubscriptionID, GraphStager: stager, ProfileCleanup: r.ProfileCleanup}
-	gw.Annotations[annotations.AFDResourceGroupAnnotation] = "replacement"
+	gw.Annotations[annotations.AFDResourceGroupAnnotation] = replacementCase
 	if err := c.Update(ctx, gw); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestCompetingScopeBindings(t *testing.T) {
 	if _, err := stale.prepareProvisioning(ctx, gw, original); !errors.Is(err, errProvisioningIntentChanged) {
 		t.Fatalf("stale reconcile did not lose the lock: %v", err)
 	}
-	for _, drift := range []string{"replacement", ""} {
+	for _, drift := range []string{replacementCase, ""} {
 		current := &gatewayv1.Gateway{}
 		if err := c.Get(ctx, client.ObjectKeyFromObject(gw), current); err != nil {
 			t.Fatal(err)

@@ -1107,7 +1107,7 @@ func TestMissingPostProviderModelPreservesUnrelatedResults(t *testing.T) {
 			case "provider failed":
 				staging.err = errors.New("provider failed")
 			case "different UID":
-				gateway.UID = "replacement"
+				gateway.UID = replacementCase
 			case "different generation":
 				gateway.Generation++
 			}

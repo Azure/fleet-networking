@@ -308,7 +308,7 @@ func TestOriginObservationIdentityGuards(t *testing.T) {
 			observation := &gatewayObservation{uid: gateway.UID, generation: gateway.Generation, model: model,
 				result: frontdoor.PrivateOriginsObservation{OriginsConverged: true}}
 			if changed == "uid" {
-				gateway.UID = "replacement"
+				gateway.UID = replacementCase
 			} else {
 				gateway.Generation++
 			}

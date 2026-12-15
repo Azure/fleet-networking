@@ -27,6 +27,8 @@ import (
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
+const replacementCase = "replacement"
+
 func ownedEmptyGateway(t *testing.T) (client.Client, *gatewayv1.Gateway, *gatewayv1.HTTPRoute) {
 	t.Helper()
 	c, gateway, route, _ := gatewayFixture(t, 1)
@@ -229,7 +231,6 @@ func TestGatewaySuspensionSkipsTransientResolutionFailure(t *testing.T) {
 }
 
 func TestGatewaySuspensionRejectsChangedGateway(t *testing.T) {
-	const replacementCase = "replacement"
 	for _, change := range []string{replacementCase, "new generation", "deleting"} {
 		t.Run(change, func(t *testing.T) {
 			c, gateway, _ := ownedEmptyGateway(t)
