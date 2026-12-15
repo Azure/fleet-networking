@@ -94,10 +94,10 @@ func (p *RouteProvisioner) verifyWAFPolicyInventory(ctx context.Context, graph H
 	for pager.More() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("list AFD WAF security policies: %w", err)
+			return &armReadError{fmt.Errorf("list AFD WAF security policies: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		if err := requireExplicitInventoryPage("security policies", page.Value != nil); err != nil {
 			return err
@@ -130,7 +130,7 @@ func (p *RouteProvisioner) verifyWAFPolicyInventory(ctx context.Context, graph H
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return &armReadError{err}
 	}
 	if !strings.EqualFold(policyID, graph.WAFPolicyID) || pending {
 		return &wafPolicyChange{observed: observed, pending: pending}
@@ -161,7 +161,7 @@ func (p *RouteProvisioner) reconcileWAFPolicy(ctx context.Context, owner Gateway
 	scope := p.backends.roots.scope
 	current, err := p.policies.Get(ctx, scope.ResourceGroup, graph.Roots.ProfileName, wafPolicyName, nil)
 	if err := ctx.Err(); err != nil {
-		return err
+		return &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if change.observed != nil {
@@ -174,7 +174,7 @@ func (p *RouteProvisioner) reconcileWAFPolicy(ctx context.Context, owner Gateway
 		return ctx.Err()
 	}
 	if err != nil {
-		return fmt.Errorf("reobserve AFD WAF association: %w", err)
+		return &armReadError{fmt.Errorf("reobserve AFD WAF association: %w", err)}
 	}
 	if _, err := verifyWAFPolicyIdentity(graph.Roots, &current.SecurityPolicy); err != nil {
 		return err

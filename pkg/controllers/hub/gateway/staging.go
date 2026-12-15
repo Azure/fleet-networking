@@ -119,8 +119,8 @@ func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.
 	_, requiresWAF := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
 	if !errors.Is(cause, errProvisioningIntentChanged) || r.HTTPProvisioner == nil ||
 		(!requiresWAF && model.WAFPolicyID == "" && !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
-		return listener.Protocol == gatewayv1.HTTPSProtocolType
-	})) {
+			return listener.Protocol == gatewayv1.HTTPSProtocolType
+		})) {
 		return nil, cause
 	}
 	hubUID, err := r.provisioningHubUID(ctx)

@@ -136,7 +136,8 @@ func TestWAFPolicyLifecycle(t *testing.T) {
 }
 
 func TestWAFActiveGatewayProtection(t *testing.T) {
-	for _, action := range []string{wafConverged, wafMissing, "policy replacement", "removal", wafProvisioning, "forbidden"} {
+	const forbidden = "forbidden"
+	for _, action := range []string{wafConverged, wafMissing, "policy replacement", "removal", wafProvisioning, forbidden} {
 		t.Run(action, func(t *testing.T) {
 			f, route, policy := wafFixture(t)
 			f.endpoint.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
@@ -154,7 +155,7 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 			if action == wafMissing {
 				inventory = withWAFInventory(inventory)
 			}
-			if action == "forbidden" {
+			if action == forbidden {
 				for i := range inventory {
 					if inventory[i].suffix == "/securityPolicies" {
 						inventory[i].status = http.StatusForbidden
@@ -164,12 +165,12 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 				}
 			}
 			steps := append(httpPreviewReads(f, route), inventory...)
-			if action != wafConverged {
+			if action != wafConverged && action != forbidden {
 				steps = append(steps, suspendEndpointSteps(f)...)
 			}
 			p, calls := routeProvisioningClient(t, f, steps, nil)
 			got, err := p.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
-			if action == "forbidden" {
+			if action == forbidden {
 				var responseError *azcore.ResponseError
 				if !errors.As(err, &responseError) || responseError.StatusCode != http.StatusForbidden {
 					t.Fatalf("WAF authorization failure was lost: %v", err)
@@ -180,6 +181,10 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 			if action == wafConverged {
 				if got.State != HTTPPreviewProgrammed || got.EndpointHostName == "" {
 					t.Fatalf("protected graph never became ready: %+v", got)
+				}
+			} else if action == forbidden {
+				if got.State == HTTPPreviewProgrammed || got.EndpointHostName != "" {
+					t.Fatalf("failed WAF observation published readiness: %+v", got)
 				}
 			} else if got.State != HTTPPreviewSuspending || got.EndpointHostName != "" {
 				t.Fatalf("unverified protection retained readiness: %+v", got)
