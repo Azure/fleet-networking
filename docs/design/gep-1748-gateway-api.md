@@ -1020,8 +1020,11 @@ This keeps security policy lifecycle separate from application routing lifecycle
 The existing AFD provider now reconciles a `fleet-waf` security-policy child,
 associating the external policy with the owned default endpoint domain and `/*`.
 No new provider or CRD is introduced. Inventory must contain exactly the expected
-association, with successful provisioning and deployment, before activation or
-readiness. Adding/replacing/removing WAF suspends ingress before association
+association, with successful provisioning, before activation or readiness.
+Non-failed deployment projections (absent/NotStarted/InProgress) remain advisory,
+consistent with other AFD resources; failed/unknown deployment still blocks.
+Actual edge enforcement is verified separately through allowed/blocked requests.
+Adding/replacing/removing WAF suspends ingress before association
 mutation. Protection uncertainty on a WAF-enabled Gateway requests guarded
 suspension rather than serving an unprotected fallback. Empty-route withdrawal
 also removes only the owned association; profile finalization never deletes the

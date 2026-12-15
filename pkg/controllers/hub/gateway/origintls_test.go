@@ -947,13 +947,7 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 				t.Fatalf("post-provider read failure attempted suspension or skipped status retry: withdrawals=%d patches=%d",
 					provider.withdrawals, patches)
 			}
-			wantDelay := 30 * time.Second
-			for i := 0; i < 3; i++ {
-				r.retryLimiter.When(request)
-			}
-			if got := r.retryLimiter.When(request); got != wantDelay {
-				t.Fatalf("post-provider retry delay=%s, want %s", got, wantDelay)
-			}
+			assertPostProviderRetryDelay(t, r, request)
 			// A denied status patch can retain old readiness; the error remains visible.
 			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
 			assertPostProviderErrors(t, err, nil, tt.patchErr, false)
@@ -961,6 +955,17 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 				t.Fatalf("post-provider read failure attempted enforcement: %v", err)
 			}
 		})
+	}
+}
+
+func assertPostProviderRetryDelay(t *testing.T, r *Reconciler, request ctrl.Request) {
+	t.Helper()
+	want := 30 * time.Second
+	for i := 0; i < 3; i++ {
+		r.retryLimiter.When(request)
+	}
+	if got := r.retryLimiter.When(request); got != want {
+		t.Fatalf("post-provider retry delay=%s, want %s", got, want)
 	}
 }
 

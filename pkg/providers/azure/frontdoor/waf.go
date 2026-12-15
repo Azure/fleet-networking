@@ -26,7 +26,12 @@ type wafPolicyChange struct {
 }
 
 func (c *wafPolicyChange) Error() string {
-	return "WAF security-policy association has not converged to current Gateway intent"
+	const message = "WAF security-policy association has not converged to current Gateway intent"
+	if c.observed == nil || c.observed.Properties == nil {
+		return message + "; association is absent"
+	}
+	return fmt.Sprintf("%s; provisioning=%s; deployment=%s", message,
+		ptr.Deref(c.observed.Properties.ProvisioningState, ""), ptr.Deref(c.observed.Properties.DeploymentStatus, ""))
 }
 
 func validateWAFPolicyID(id string) error {
@@ -118,7 +123,9 @@ func (p *RouteProvisioner) verifyWAFPolicyInventory(ctx context.Context, graph H
 					return fmt.Errorf("observe WAF association deployment: %w", err)
 				}
 			}
-			pending = !ready || (!changing && ptr.Deref(policy.Properties.DeploymentStatus, "") != armcdn.DeploymentStatusSucceeded)
+			// Non-failed deployment projections are advisory, as for the other AFD
+			// resources. Provisioning/configuration and live enforcement are separate.
+			pending = !ready
 			observed = policy
 		}
 	}

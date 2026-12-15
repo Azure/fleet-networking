@@ -444,9 +444,13 @@ works with the supported HTTP and HTTPS listener subsets; custom domains
 remain unsupported. Before creating, replacing or removing an association,
 Fleet observes ingress Disabled, so these changes can interrupt traffic.
 Requested protection must have matching configuration and observed
-`Succeeded` provisioning and deployment before ingress is activated or
-`Programmed=True` is published. Pending/failed association operations never
-fall back to an unprotected configuration.
+`Succeeded` provisioning before ingress is activated or `Programmed=True` is
+published. Deployment absent/NotStarted/InProgress projections are advisory,
+as for the other AFD resources; failed or unknown deployment still blocks.
+Pending/failed provisioning or missing/mismatched associations never fall back
+to an unprotected configuration. ARM configuration readiness does not establish
+edge propagation or actual WAF enforcement; the HTTPS E2E proof checks both
+allowed requests and deterministic blocking separately.
 
 The hub identity needs security-policy read/write/delete permissions under the
 AFD profile and permission to read and associate the referenced WAF policy,

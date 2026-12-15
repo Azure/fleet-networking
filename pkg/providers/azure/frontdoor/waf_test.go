@@ -18,7 +18,15 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-const testWAFPolicyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security-rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
+const (
+	testWAFPolicyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security-rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
+	wafCreate       = "create"
+	wafReplace      = "replace"
+	wafRemove       = "remove"
+	wafConverged    = "converged"
+	wafProvisioning = "provisioning"
+	wafMissing      = "missing"
+)
 
 func wafFixture(t *testing.T) (backendProvisioningFixture, armcdn.Route, armcdn.SecurityPolicy) {
 	t.Helper()
@@ -81,24 +89,24 @@ func TestWAFRequest(t *testing.T) {
 }
 
 func TestWAFPolicyLifecycle(t *testing.T) {
-	for _, action := range []string{"create", "replace", "remove", "converged", "deploying"} {
+	for _, action := range []string{wafCreate, wafReplace, wafRemove, wafConverged, wafProvisioning} {
 		t.Run(action, func(t *testing.T) {
 			f, route, policy := wafFixture(t)
-			if action == "remove" {
+			if action == wafRemove {
 				f.snapshot.model.WAFPolicyID = ""
 				f.graph.WAFPolicyID = ""
 			}
-			if action == "replace" {
+			if action == wafReplace {
 				policy.Properties.Parameters.(*armcdn.SecurityPolicyWebApplicationFirewallParameters).WafPolicy.ID = ptr.To(testWAFPolicyID + "-old")
 			}
-			if action == "deploying" {
-				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatusInProgress)
+			if action == wafProvisioning {
+				policy.Properties.ProvisioningState = ptr.To(armcdn.AfdProvisioningStateUpdating)
 			}
 			steps := withWAFInventory(completeStagingSteps(f, route), policy)
 			switch action {
-			case "create", "replace", "remove":
+			case wafCreate, wafReplace, wafRemove:
 				read := wafRead(policy)
-				if action == "create" {
+				if action == wafCreate {
 					steps = withWAFInventory(steps)
 					read.status = http.StatusNotFound
 				}
@@ -106,21 +114,21 @@ func TestWAFPolicyLifecycle(t *testing.T) {
 				steps = append(steps, read)
 				write := backendStep{suffix: read.suffix, status: http.StatusAccepted, body: policy}
 				switch action {
-				case "create":
+				case wafCreate:
 					write.method, write.want = http.MethodPut, securityPolicyRequest(f.graph.Roots, testWAFPolicyID)
-				case "replace":
+				case wafReplace:
 					write.method = http.MethodPatch
 					write.want = armcdn.SecurityPolicyUpdateParameters{Properties: &armcdn.SecurityPolicyUpdateProperties{
 						Parameters: securityPolicyRequest(f.graph.Roots, testWAFPolicyID).Properties.Parameters,
 					}}
-				case "remove":
+				case wafRemove:
 					write.method, write.status = http.MethodDelete, http.StatusNoContent
 				}
 				steps = append(steps, write)
 			}
 			p, calls := disabledGraphClient(t, f, steps, nil)
 			got, err := p.StageDisabledGraph(context.Background(), f.snapshot.owner, f.snapshot.model)
-			if err != nil || got.InventoryVerified != (action == "converged") || *calls != len(steps) {
+			if err != nil || got.InventoryVerified != (action == wafConverged) || *calls != len(steps) {
 				t.Fatalf("incorrect WAF lifecycle: %+v, %v, calls=%d/%d", got, err, *calls, len(steps))
 			}
 		})
@@ -128,22 +136,22 @@ func TestWAFPolicyLifecycle(t *testing.T) {
 }
 
 func TestWAFActiveGatewayProtection(t *testing.T) {
-	for _, action := range []string{"converged", "missing", "replacement", "removal", "deploying", "forbidden"} {
+	for _, action := range []string{wafConverged, wafMissing, "policy replacement", "removal", wafProvisioning, "forbidden"} {
 		t.Run(action, func(t *testing.T) {
 			f, route, policy := wafFixture(t)
 			f.endpoint.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
 			route.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
-			if action == "replacement" {
+			if action == "policy replacement" {
 				policy.Properties.Parameters.(*armcdn.SecurityPolicyWebApplicationFirewallParameters).WafPolicy.ID = ptr.To(testWAFPolicyID + "-old")
 			}
 			if action == "removal" {
 				f.snapshot.model.WAFPolicyID, f.graph.WAFPolicyID = "", ""
 			}
-			if action == "deploying" {
-				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatusInProgress)
+			if action == wafProvisioning {
+				policy.Properties.ProvisioningState = ptr.To(armcdn.AfdProvisioningStateUpdating)
 			}
 			inventory := withWAFInventory(httpPreviewInventory(f, route), policy)
-			if action == "missing" {
+			if action == wafMissing {
 				inventory = withWAFInventory(inventory)
 			}
 			if action == "forbidden" {
@@ -156,7 +164,7 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 				}
 			}
 			steps := append(httpPreviewReads(f, route), inventory...)
-			if action != "converged" {
+			if action != wafConverged {
 				steps = append(steps, suspendEndpointSteps(f)...)
 			}
 			p, calls := routeProvisioningClient(t, f, steps, nil)
@@ -169,7 +177,7 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if action == "converged" {
+			if action == wafConverged {
 				if got.State != HTTPPreviewProgrammed || got.EndpointHostName == "" {
 					t.Fatalf("protected graph never became ready: %+v", got)
 				}
@@ -184,7 +192,8 @@ func TestWAFActiveGatewayProtection(t *testing.T) {
 }
 
 func TestWAFRejectsForeignAndAmbiguousInventory(t *testing.T) {
-	for _, action := range []string{"foreign name", "foreign endpoint", "partial path", "extra association", "nil record", "duplicate", "failed"} {
+	for _, action := range []string{"foreign name", "foreign endpoint", "partial path", "extra association", "nil record", "duplicate", "failed",
+		"failed deployment", "unknown deployment"} {
 		t.Run(action, func(t *testing.T) {
 			f, route, policy := wafFixture(t)
 			parameters := policy.Properties.Parameters.(*armcdn.SecurityPolicyWebApplicationFirewallParameters)
@@ -199,6 +208,10 @@ func TestWAFRejectsForeignAndAmbiguousInventory(t *testing.T) {
 				parameters.Associations = append(parameters.Associations, parameters.Associations[0])
 			case "failed":
 				policy.Properties.ProvisioningState = ptr.To(armcdn.AfdProvisioningStateFailed)
+			case "failed deployment":
+				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatusFailed)
+			case "unknown deployment":
+				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatus("Unknown"))
 			}
 			steps := withWAFInventory(completeStagingSteps(f, route), policy)
 			if action == "duplicate" {
@@ -219,21 +232,21 @@ func TestWAFRejectsForeignAndAmbiguousInventory(t *testing.T) {
 }
 
 func TestWAFMutationFailures(t *testing.T) {
-	for _, action := range []string{"create", "replace", "remove"} {
+	for _, action := range []string{wafCreate, wafReplace, wafRemove} {
 		for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusTooManyRequests} {
 			t.Run(action+"/"+http.StatusText(status), func(t *testing.T) {
 				f, route, policy := wafFixture(t)
-				if action == "remove" {
+				if action == wafRemove {
 					f.snapshot.model.WAFPolicyID, f.graph.WAFPolicyID = "", ""
 				}
 				policy.Properties.Parameters.(*armcdn.SecurityPolicyWebApplicationFirewallParameters).WafPolicy.ID = ptr.To(testWAFPolicyID + "-old")
 				steps := withWAFInventory(completeStagingSteps(f, route), policy)
 				read := wafRead(policy)
 				method := http.MethodPatch
-				if action == "create" {
+				if action == wafCreate {
 					steps = withWAFInventory(steps)
 					read.status, method = http.StatusNotFound, http.MethodPut
-				} else if action == "remove" {
+				} else if action == wafRemove {
 					method = http.MethodDelete
 				}
 				steps = append(steps, f.roots()...)
@@ -297,26 +310,33 @@ func TestWAFWithdrawalRemovesOnlyAssociation(t *testing.T) {
 }
 
 func TestWAFActivationRequiresObservedProtection(t *testing.T) {
-	for _, action := range []string{"missing", "deploying", "ready"} {
+	for _, action := range []string{wafMissing, wafProvisioning, "ready", "deployment absent", "deployment not started", "deployment in progress"} {
 		t.Run(action, func(t *testing.T) {
 			f, route, policy := wafFixture(t)
-			if action == "deploying" {
+			switch action {
+			case wafProvisioning:
+				policy.Properties.ProvisioningState = ptr.To(armcdn.AfdProvisioningStateUpdating)
+			case "deployment absent":
+				policy.Properties.DeploymentStatus = nil
+			case "deployment not started":
+				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatusNotStarted)
+			case "deployment in progress":
 				policy.Properties.DeploymentStatus = ptr.To(armcdn.DeploymentStatusInProgress)
 			}
 			staging := withWAFInventory(completeStagingSteps(f, route), policy)
-			if action == "missing" {
+			if action == wafMissing {
 				staging = withWAFInventory(staging)
 			}
 			steps := append(httpPreviewReads(f, route), staging...)
 			wantState := HTTPPreviewStaging
-			if action == "missing" {
+			if action == wafMissing {
 				steps = append(steps, f.roots()...)
 				read := wafRead(policy)
 				read.status = http.StatusNotFound
 				steps = append(steps, read, backendStep{method: http.MethodPut,
 					suffix: read.suffix, status: http.StatusAccepted, body: policy,
 					want: securityPolicyRequest(f.graph.Roots, testWAFPolicyID)})
-			} else if action == "ready" {
+			} else if action != wafProvisioning {
 				steps = append(steps, enableEndpointStep(f))
 				wantState = HTTPPreviewEndpointEnabling
 			}
@@ -342,5 +362,22 @@ func TestWAFRemovesFailedAssociation(t *testing.T) {
 	got, err := p.StageDisabledGraph(context.Background(), f.snapshot.owner, f.snapshot.model)
 	if err != nil || got.InventoryVerified || *calls != len(steps) {
 		t.Fatalf("failed deployment prevented explicit WAF removal: %+v, %v", got, err)
+	}
+}
+
+func TestWAFEnabledGraphAdvisoryDeployment(t *testing.T) {
+	for _, deployment := range []*armcdn.DeploymentStatus{nil, ptr.To(armcdn.DeploymentStatusNotStarted), ptr.To(armcdn.DeploymentStatusInProgress)} {
+		t.Run(string(ptr.Deref(deployment, "absent")), func(t *testing.T) {
+			f, route, policy := wafFixture(t)
+			f.endpoint.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
+			route.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
+			policy.Properties.DeploymentStatus = deployment
+			steps := append(httpPreviewReads(f, route), withWAFInventory(httpPreviewInventory(f, route), policy)...)
+			p, calls := disabledGraphClient(t, f, steps, nil)
+			got, err := p.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
+			if err != nil || got.State != HTTPPreviewProgrammed || got.EndpointHostName == "" || *calls != len(steps) {
+				t.Fatalf("advisory deployment withdrew a matching provisioned WAF graph: %+v, %v", got, err)
+			}
+		})
 	}
 }

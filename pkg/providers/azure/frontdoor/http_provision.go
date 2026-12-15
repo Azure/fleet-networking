@@ -126,33 +126,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	}
 	_, err = p.observeHTTPInventoryWithTopology(ctx, owner, model, graph, endpointState, routeState, true)
 	if err != nil {
-		var wafChange *wafPolicyChange
-		if errors.As(err, &wafChange) {
-			if endpointState == armcdn.EnabledStateEnabled {
-				return p.suspendHTTPPreview(ctx, owner, wafChange.Error())
-			}
-			if err := p.reconcileWAFPolicy(ctx, owner, graph, wafChange); err != nil {
-				return HTTPPreviewProvisioningResult{}, err
-			}
-			return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, ctx.Err()
-		}
-		var change *originTopologyChange
-		if errors.As(err, &change) {
-			return p.reconcileOriginTopology(ctx, owner, model, graph, endpointState, change)
-		}
-		var mismatch *graphMismatchError
-		if !errors.As(err, &mismatch) {
-			return httpInventoryProgress(ctx, err, secure, endpointState)
-		}
-		if endpointState == armcdn.EnabledStateEnabled {
-			return p.suspendHTTPPreview(ctx, owner, err.Error())
-		}
-		staged, stageErr := p.stageHTTPPreview(ctx, owner, model)
-		if stageErr != nil {
-			return HTTPPreviewProvisioningResult{}, fmt.Errorf("restage HTTP graph after %s: %w", err.Error(), stageErr)
-		}
-		staged.Diagnostic = err.Error()
-		return staged, nil
+		return p.reconcileHTTPInventoryChange(ctx, owner, model, graph, endpointState, secure, err)
 	}
 	pendingActivation, err := bootstrapEndpoint(endpoint)
 	if err != nil {
@@ -179,6 +153,38 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	}
 	return HTTPPreviewProvisioningResult{State: HTTPPreviewProgrammed,
 		EndpointHostName: *endpoint.Properties.HostName}, nil
+}
+
+func (p *RouteProvisioner) reconcileHTTPInventoryChange(ctx context.Context, owner GatewayOwner,
+	model gatewaymodel.GlobalGateway, graph HTTPPreviewRequests, endpointState armcdn.EnabledState,
+	secure bool, err error) (HTTPPreviewProvisioningResult, error) {
+	var wafChange *wafPolicyChange
+	if errors.As(err, &wafChange) {
+		if endpointState == armcdn.EnabledStateEnabled {
+			return p.suspendHTTPPreview(ctx, owner, wafChange.Error())
+		}
+		if err := p.reconcileWAFPolicy(ctx, owner, graph, wafChange); err != nil {
+			return HTTPPreviewProvisioningResult{}, err
+		}
+		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, ctx.Err()
+	}
+	var change *originTopologyChange
+	if errors.As(err, &change) {
+		return p.reconcileOriginTopology(ctx, owner, model, graph, endpointState, change)
+	}
+	var mismatch *graphMismatchError
+	if !errors.As(err, &mismatch) {
+		return httpInventoryProgress(ctx, err, secure, endpointState)
+	}
+	if endpointState == armcdn.EnabledStateEnabled {
+		return p.suspendHTTPPreview(ctx, owner, err.Error())
+	}
+	staged, stageErr := p.stageHTTPPreview(ctx, owner, model)
+	if stageErr != nil {
+		return HTTPPreviewProvisioningResult{}, fmt.Errorf("restage HTTP graph after %s: %w", err.Error(), stageErr)
+	}
+	staged.Diagnostic = err.Error()
+	return staged, nil
 }
 
 func (p *RouteProvisioner) suspendUnverifiedProtection(ctx context.Context, owner GatewayOwner, secure bool,

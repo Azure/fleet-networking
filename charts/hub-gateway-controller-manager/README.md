@@ -103,8 +103,10 @@ Before enabling AFD, the platform operator must:
    permission; the external WAF policy remains security-owner managed. See the
    [WAF configuration guide](../../docs/howtos/gateway-api-afd-configuration.md#3-optionally-attach-waf-to-the-private-gateway).
    WAF changes suspend ingress until the expected association (or its explicit
-   removal) is observed; requested WAF requires Succeeded provisioning/deployment
-   before activation. Live enforcement is separately unverified. The controller
+   removal) is observed; requested WAF requires matching configuration and
+   Succeeded provisioning before activation. Non-failed deployment projections
+   are advisory, not proof of edge enforcement. Live enforcement is separately
+   unverified. The controller
    neither mutates other unsupported collections nor approves PLS
    connections, creates PLS resources or manages external WAF/Key Vault assets.
    Kubernetes RBAC does not grant Azure access; credential construction is not an

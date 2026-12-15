@@ -66,8 +66,10 @@
 - Live edge enforcement and Azure permissions remain unverified without a
   separately approved Azure environment. External policy enabled state and
   Detection/Prevention mode are not controller-owned or readiness guarantees.
-- WAF deployment must explicitly report Succeeded; missing/pending projections
-  intentionally withhold readiness rather than assuming protection.
+- Originally required explicit WAF deployment Succeeded. Superseded by the
+  approved [CI convergence fix](2026-12-15-2105-waf-ci-fixes.md): successful
+  provisioning and exact association remain mandatory, while non-failed
+  deployment projections are advisory and enforcement needs live proof.
 
 ## References
 
