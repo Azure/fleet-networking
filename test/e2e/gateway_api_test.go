@@ -31,15 +31,17 @@ const gatewayControllerName = gatewayv1.GatewayController("networking.fleet.azur
 
 var _ = Describe("AFD GatewayClass installed by net-crd-installer", func() {
 	It("exists with the AFD controller name", func() {
-		var class gatewayv1.GatewayClass
-		Expect(hubCluster.Client().Get(ctx, types.NamespacedName{Name: "azure-fleet-afd"}, &class)).To(Succeed())
-		Expect(class.Spec.ControllerName).To(Equal(gatewayControllerName))
-		if os.Getenv("ENABLE_GATEWAY_API") != "true" {
-			return
-		}
+		checkAccepted := os.Getenv("ENABLE_GATEWAY_API") == "true"
 		Eventually(func() error {
-			if err := hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(&class), &class); err != nil {
+			var class gatewayv1.GatewayClass
+			if err := hubCluster.Client().Get(ctx, types.NamespacedName{Name: "azure-fleet-afd"}, &class); err != nil {
 				return err
+			}
+			if class.Spec.ControllerName != gatewayControllerName {
+				return fmt.Errorf("controllerName = %q, want %q", class.Spec.ControllerName, gatewayControllerName)
+			}
+			if !checkAccepted {
+				return nil
 			}
 			return currentGatewayCondition(class.Status.Conditions, "Accepted", metav1.ConditionTrue, "Accepted", class.Generation)
 		}, framework.PollTimeout, framework.PollInterval).Should(Succeed())
