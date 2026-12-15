@@ -1033,6 +1033,9 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 				t.Fatalf("revocation skipped isolation or ownership checks: changed=%t calls=%d withdrawals=%d/%d",
 					changed, provider.calls, provider.withdrawals, wantWithdrawals)
 			}
+			if wantWithdrawals != 0 && provider.owner.ResourceGroup != testGatewayGroup {
+				t.Fatalf("withdrawal resource group = %q, want recorded group %q", provider.owner.ResourceGroup, testGatewayGroup)
+			}
 			if got := strings.Count(logs.String(), "AFD TLS safety suspension progress"); got != wantWithdrawals {
 				t.Fatalf("safety suspension logging missed or duplicated an authorized attempt: got=%d want=%d\n%s", got, wantWithdrawals, logs)
 			}

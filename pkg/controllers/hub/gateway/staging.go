@@ -139,7 +139,10 @@ func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.
 		// Intent can recover between the first observation and withdrawal checks.
 		return nil, cause
 	}
-	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}
+	owner, err := r.boundOwner(current, hubUID)
+	if err != nil {
+		return nil, errors.Join(cause, err)
+	}
 	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
 	r.recordGraphOperation(current, graphSuspendUncertainTLS, time.Since(start), suspendErr)
