@@ -47,14 +47,14 @@ func verifyEmptyProfileCollection[T any](ctx context.Context, collection string,
 	resourceCount func(T) (int, bool)) error {
 	for pager.More() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("list unsupported AFD %s inventory: %w", collection, err)
+			return &armReadError{fmt.Errorf("list unsupported AFD %s inventory: %w", collection, err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		count, explicit := resourceCount(page)
 		if err := requireExplicitInventoryPage(collection, explicit); err != nil {

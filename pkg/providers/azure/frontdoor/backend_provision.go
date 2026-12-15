@@ -143,19 +143,20 @@ func (p *BackendProvisioner) EnsurePrivateBackends(ctx context.Context, owner Ga
 
 func (p *BackendProvisioner) observeRoots(ctx context.Context, owner GatewayOwner,
 	roots RootRequests) (armcdn.Profile, armcdn.AFDEndpoint, bool, error) {
+	// An exhausted read budget must not authorize the outer HTTPS safety fallback.
 	if err := ctx.Err(); err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{err}
 	}
 	scope := p.roots.scope
 	profile, err := p.roots.profiles.Get(ctx, scope.ResourceGroup, roots.ProfileName, nil)
 	if err := ctx.Err(); err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, nil
 	}
 	if err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, fmt.Errorf("observe profile before backend staging: %w", err)
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{fmt.Errorf("observe profile before backend staging: %w", err)}
 	}
 	if err := VerifyProfileOwnership(scope, owner, profile.Profile); err != nil {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
@@ -166,17 +167,17 @@ func (p *BackendProvisioner) observeRoots(ctx context.Context, owner GatewayOwne
 		return profile.Profile, armcdn.AFDEndpoint{}, false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{err}
 	}
 	endpoint, err := p.roots.endpoints.Get(ctx, scope.ResourceGroup, roots.ProfileName, roots.EndpointName, nil)
 	if err := ctx.Err(); err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, nil
 	}
 	if err != nil {
-		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, fmt.Errorf("observe endpoint before backend staging: %w", err)
+		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, &armReadError{fmt.Errorf("observe endpoint before backend staging: %w", err)}
 	}
 	if err := verifyEndpointIdentity(roots, endpoint.AFDEndpoint); err != nil {
 		return armcdn.Profile{}, armcdn.AFDEndpoint{}, false, err
@@ -216,7 +217,7 @@ func (p *BackendProvisioner) ensureGroup(ctx context.Context, roots RootRequests
 	scope := p.roots.scope
 	actual, err := p.groups.Get(ctx, scope.ResourceGroup, roots.ProfileName, group.Name, nil)
 	if err := ctx.Err(); err != nil {
-		return armcdn.AFDOriginGroup{}, false, err
+		return armcdn.AFDOriginGroup{}, false, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if _, err := p.groups.BeginCreate(ctx, scope.ResourceGroup, roots.ProfileName, group.Name, group.Parameters, nil); err != nil {
@@ -225,7 +226,7 @@ func (p *BackendProvisioner) ensureGroup(ctx context.Context, roots RootRequests
 		return armcdn.AFDOriginGroup{}, false, ctx.Err()
 	}
 	if err != nil {
-		return armcdn.AFDOriginGroup{}, false, fmt.Errorf("observe AFD origin group %q: %w", group.Name, err)
+		return armcdn.AFDOriginGroup{}, false, &armReadError{fmt.Errorf("observe AFD origin group %q: %w", group.Name, err)}
 	}
 	if err := verifyGroupIdentity(roots, group.Name, actual.AFDOriginGroup); err != nil {
 		return armcdn.AFDOriginGroup{}, false, err
@@ -278,7 +279,7 @@ func (p *BackendProvisioner) ensureOrigin(ctx context.Context, roots RootRequest
 	scope := p.roots.scope
 	actual, err := p.origins.Get(ctx, scope.ResourceGroup, roots.ProfileName, group, request.Name, nil)
 	if err := ctx.Err(); err != nil {
-		return armcdn.AFDOrigin{}, false, err
+		return armcdn.AFDOrigin{}, false, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if _, err := p.origins.BeginCreate(ctx, scope.ResourceGroup, roots.ProfileName, group, request.Name, request.Parameters, nil); err != nil {
@@ -287,7 +288,7 @@ func (p *BackendProvisioner) ensureOrigin(ctx context.Context, roots RootRequest
 		return armcdn.AFDOrigin{}, true, ctx.Err()
 	}
 	if err != nil {
-		return armcdn.AFDOrigin{}, false, fmt.Errorf("observe AFD origin %q: %w", request.Name, err)
+		return armcdn.AFDOrigin{}, false, &armReadError{fmt.Errorf("observe AFD origin %q: %w", request.Name, err)}
 	}
 	ref := OriginReference{OriginGroup: group, Origin: request.Name}
 	if err := verifyOriginIdentity(roots.ProfileID+"/originGroups/"+group+"/origins/"+request.Name, ref, actual.AFDOrigin); err != nil {

@@ -137,7 +137,7 @@ func (p *RouteProvisioner) observeHTTPInventoryWithTopology(ctx context.Context,
 		return nil, err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, &armReadError{ctx.Err()}
 	}
 	return stale, err
 }
@@ -148,14 +148,14 @@ func (p *RouteProvisioner) verifyEndpointInventory(ctx context.Context, graph HT
 	pager := p.backends.roots.endpoints.NewListByProfilePager(scope.ResourceGroup, roots.ProfileName, nil)
 	for pager.More() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("list AFD endpoint inventory: %w", err)
+			return &armReadError{fmt.Errorf("list AFD endpoint inventory: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		if err := requireExplicitInventoryPage("endpoints", page.Value != nil); err != nil {
 			return err
@@ -198,14 +198,14 @@ func (p *RouteProvisioner) verifyRouteInventory(ctx context.Context, graph HTTPP
 	pager := p.routes.NewListByEndpointPager(scope.ResourceGroup, roots.ProfileName, roots.EndpointName, nil)
 	for pager.More() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("list AFD route inventory: %w", err)
+			return &armReadError{fmt.Errorf("list AFD route inventory: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		if err := requireExplicitInventoryPage("routes", page.Value != nil); err != nil {
 			return err
@@ -243,14 +243,14 @@ func (p *RouteProvisioner) verifyGroupInventory(ctx context.Context, graph HTTPP
 	pager := p.backends.groups.NewListByProfilePager(scope.ResourceGroup, roots.ProfileName, nil)
 	for pager.More() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return fmt.Errorf("list AFD origin-group inventory: %w", err)
+			return &armReadError{fmt.Errorf("list AFD origin-group inventory: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return &armReadError{err}
 		}
 		if err := requireExplicitInventoryPage("origin groups", page.Value != nil); err != nil {
 			return err
@@ -285,14 +285,14 @@ func (p *RouteProvisioner) observeOriginInventory(ctx context.Context, owner Gat
 	pager := p.backends.origins.NewListByOriginGroupPager(scope.ResourceGroup, roots.ProfileName, group.Name, nil)
 	for pager.More() {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, &armReadError{err}
 		}
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list AFD origin inventory: %w", err)
+			return nil, &armReadError{fmt.Errorf("list AFD origin inventory: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, &armReadError{err}
 		}
 		if err := requireExplicitInventoryPage("origins", page.Value != nil); err != nil {
 			return nil, err

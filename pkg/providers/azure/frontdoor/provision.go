@@ -95,7 +95,7 @@ func (p *RootProvisioner) ensureProfile(ctx context.Context, owner GatewayOwner,
 	}
 	observed, err := p.profiles.Get(ctx, p.scope.ResourceGroup, roots.ProfileName, nil)
 	if err := ctx.Err(); err != nil {
-		return false, "", err
+		return false, "", &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if _, err := p.profiles.BeginCreate(ctx, p.scope.ResourceGroup, roots.ProfileName, roots.Profile, nil); err != nil {
@@ -105,7 +105,7 @@ func (p *RootProvisioner) ensureProfile(ctx context.Context, owner GatewayOwner,
 		return false, fmt.Sprintf("profile %s creation submitted; awaiting observation", roots.ProfileName), ctx.Err()
 	}
 	if err != nil {
-		return false, "", fmt.Errorf("observe AFD profile before provisioning: %w", err)
+		return false, "", &armReadError{fmt.Errorf("observe AFD profile before provisioning: %w", err)}
 	}
 	if err := VerifyProfileOwnership(p.scope, owner, observed.Profile); err != nil {
 		return false, "", err
@@ -151,7 +151,7 @@ func (p *RootProvisioner) ensureDisabledEndpoint(ctx context.Context, roots Root
 		Diagnostic: fmt.Sprintf("endpoint %s creation submitted; awaiting observation", roots.EndpointName)}
 	observed, err := p.endpoints.Get(ctx, p.scope.ResourceGroup, roots.ProfileName, roots.EndpointName, nil)
 	if err := ctx.Err(); err != nil {
-		return RootProvisioningResult{}, err
+		return RootProvisioningResult{}, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if _, err := p.endpoints.BeginCreate(ctx, p.scope.ResourceGroup, roots.ProfileName, roots.EndpointName, roots.Endpoint, nil); err != nil {
@@ -163,7 +163,7 @@ func (p *RootProvisioner) ensureDisabledEndpoint(ctx context.Context, roots Root
 		return pending, nil
 	}
 	if err != nil {
-		return RootProvisioningResult{}, fmt.Errorf("observe owned AFD endpoint: %w", err)
+		return RootProvisioningResult{}, &armReadError{fmt.Errorf("observe owned AFD endpoint: %w", err)}
 	}
 	if err := verifyEndpointIdentity(roots, observed.AFDEndpoint); err != nil {
 		return RootProvisioningResult{}, err

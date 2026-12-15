@@ -120,7 +120,7 @@ func (p *RouteProvisioner) ensureDisabledRoute(ctx context.Context, graph HTTPPr
 	roots := graph.Roots
 	actual, err := p.routes.Get(ctx, scope.ResourceGroup, roots.ProfileName, roots.EndpointName, graph.RouteName, nil)
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		if _, err := p.routes.BeginCreate(ctx, scope.ResourceGroup, roots.ProfileName, roots.EndpointName, graph.RouteName, graph.Route, nil); err != nil {
@@ -129,7 +129,7 @@ func (p *RouteProvisioner) ensureDisabledRoute(ctx context.Context, graph HTTPPr
 		return DisabledRoutePending, ctx.Err()
 	}
 	if err != nil {
-		return "", fmt.Errorf("observe owned AFD HTTP route: %w", err)
+		return "", &armReadError{fmt.Errorf("observe owned AFD HTTP route: %w", err)}
 	}
 	if err := verifyRouteIdentity(graph, actual.Route); err != nil {
 		return "", err
