@@ -141,15 +141,16 @@ func (p *RouteProvisioner) pruneStaleOriginUnderState(ctx context.Context, owner
 	}
 
 	root, group := p.backends.roots, graph.Backends.OriginGroups[0]
+	// A failed cleanup read must not escalate member isolation to endpoint suspension.
 	actual, err := p.backends.origins.Get(ctx, root.scope.ResourceGroup, graph.Roots.ProfileName, group.Name, *selected.Name, nil)
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		return false, ctx.Err()
 	}
 	if err != nil {
-		return false, fmt.Errorf("reobserve stale AFD origin before cleanup: %w", err)
+		return false, &armReadError{fmt.Errorf("reobserve stale AFD origin before cleanup: %w", err)}
 	}
 	if err := verifyOriginIdentity(*selected.ID, OriginReference{OriginGroup: group.Name, Origin: *selected.Name}, actual.AFDOrigin); err != nil {
 		return false, err

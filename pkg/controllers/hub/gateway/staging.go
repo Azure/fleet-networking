@@ -59,8 +59,8 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 		if staging != nil {
 			return staging, err
 		}
-		// Unknown inventory must not bypass TLS isolation or replace a staged denial.
-		return r.suspendUncertainTLS(ctx, gateway, err)
+		// A failed authorization scan is not a confirmed denial.
+		return nil, err
 	}
 	var class gatewayv1.GatewayClass
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: string(gateway.Spec.GatewayClassName)}, &class); err != nil {
@@ -71,7 +71,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	}
 	model, err := r.resolve(ctx, gateway.DeepCopy(), &class)
 	if err != nil {
-		return r.suspendUncertainTLS(ctx, gateway, err)
+		return nil, err
 	}
 	if model == nil {
 		if r.HTTPProvisioner != nil {
@@ -90,7 +90,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	owner, err := r.prepareProvisioning(ctx, gateway, *model)
 	if err != nil {
 		// Preparation revalidates intent after resolution, before the provider runs.
-		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
+		suspended, suspendErr := r.suspendChangedTLS(ctx, gateway, *model, err)
 		if suspended != nil {
 			return suspended, suspendErr
 		}
@@ -109,13 +109,13 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	return staging, staging.err
 }
 
-// Loss of TLS inventory must not leave an owned endpoint serving indefinitely.
-// Current UID/generation, class controller, hub identity and finalizer still gate
-// suspension; uncertainty never authorizes provisioning or adopting resources.
-func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv1.Gateway, cause error) (*gatewayStaging, error) {
+// Failed observations authorize retries, not withdrawal. Revalidate a confirmed
+// intent change and cleanup ownership before suspending an existing TLS endpoint.
+func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.Gateway,
+	model gatewaymodel.GlobalGateway, cause error) (*gatewayStaging, error) {
 	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
 	// not just the supported single-listener shape.
-	if r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+	if !errors.Is(cause, errProvisioningIntentChanged) || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
 		return listener.Protocol == gatewayv1.HTTPSProtocolType
 	}) {
 		return nil, cause
@@ -124,11 +124,19 @@ func (r *Reconciler) suspendUncertainTLS(ctx context.Context, expected *gatewayv
 	if err != nil {
 		return nil, errors.Join(cause, err)
 	}
-	current, _, err := r.currentGatewayIdentity(ctx, expected, hubUID)
+	current, class, err := r.currentGatewayIdentity(ctx, expected, hubUID)
 	if err != nil {
 		return nil, errors.Join(cause, err)
 	}
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
+		return nil, cause
+	}
+	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class)
+	if err != nil {
+		return nil, errors.Join(cause, err)
+	}
+	if actual != nil && reflect.DeepEqual(*actual, model) {
+		// Intent can recover between the first observation and withdrawal checks.
 		return nil, cause
 	}
 	owner := frontdoor.GatewayOwner{HubUID: hubUID, Namespace: current.Namespace, Name: current.Name, UID: string(current.UID)}

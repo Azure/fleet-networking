@@ -58,15 +58,23 @@ func TestGatewayRetriesRequireFreshIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.retryLimiter = newGatewayRetryLimiter()
-			failure := errors.New("current backend inventory unavailable")
-			r.APIReader = failingBackendInventory(c, failure)
+			failure := errors.New("status publication unavailable")
 			provider.suspension.State, provider.err = tt.state, tt.suspendErr
 			if tt.provider {
-				r.APIReader = c
 				provider.progress = frontdoor.HTTPPreviewProvisioningResult{
 					State: frontdoor.HTTPPreviewSuspending, Suspension: provider.suspension,
 				}
 				provider.err = failure
+			} else {
+				// Confirmed revocation authorizes withdrawal; status failure keeps error retries active.
+				if err := c.Delete(ctx, hubTLSBackendPolicy("store", "api")); err != nil {
+					t.Fatal(err)
+				}
+				r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+						return failure
+					},
+				})
 			}
 			for i, want := range tt.delays {
 				result, err := r.Reconcile(ctx, request)
@@ -83,7 +91,7 @@ func TestGatewayRetriesRequireFreshIsolation(t *testing.T) {
 					t.Fatalf("retry %d delay=%s, want %s", i, got, want)
 				}
 			}
-			assertHTTPGatewayReadiness(t, c, gateway, false)
+			assertHTTPGatewayReadiness(t, c, gateway, !tt.provider)
 
 			// Old disabled evidence must not survive failure to read the Gateway itself.
 			r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
@@ -140,15 +148,19 @@ func TestGatewayIsolatedRetryCapAndReset(t *testing.T) {
 
 func TestGatewayWatchInterruptsLongRecoveryBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	_, gateway, _, r, provider := tlsControllerFixture(t, 1)
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 	if _, err := r.Reconcile(ctx, request); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	r.retryLimiter = newGatewayRetryLimiter()
-	failure := errors.New("backend inventory outage")
-	r.APIReader = failingBackendInventory(c, failure)
+	failure := errors.New("provider outage after observed isolation")
+	provider.progress = frontdoor.HTTPPreviewProvisioningResult{
+		State:      frontdoor.HTTPPreviewSuspending,
+		Suspension: frontdoor.EndpointSuspensionResult{State: frontdoor.EndpointSuspended},
+	}
+	provider.err = failure
 	provider.suspension.State = frontdoor.EndpointSuspended
 	r.retryLimiter.observe(request, true, failure)
 	for i := 0; i < 20; i++ {
@@ -204,7 +216,10 @@ func TestGatewayWatchInterruptsLongRecoveryBackoff(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("error was not scheduled through the configured rate limiter")
 	}
-	r.APIReader = c
+	provider.err = nil
+	provider.progress = frontdoor.HTTPPreviewProvisioningResult{
+		State: frontdoor.HTTPPreviewProgrammed, EndpointHostName: "verified.azurefd.net",
+	}
 	events <- event.GenericEvent{Object: gateway}
 	select {
 	case err := <-observed:
@@ -217,6 +232,30 @@ func TestGatewayWatchInterruptsLongRecoveryBackoff(t *testing.T) {
 	if r.retryLimiter.NumRequeues(request) != 0 {
 		t.Fatal("watch-driven successful reconciliation did not reset backoff")
 	}
+}
+
+func TestGatewayReadFailuresRetryIndefinitelyWithoutWithdrawal(t *testing.T) {
+	ctx := context.Background()
+	c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
+	if _, err := r.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	r.retryLimiter = newGatewayRetryLimiter()
+	failure := errors.New("backend inventory outage")
+	r.APIReader = failingBackendInventory(c, failure)
+	want := 5 * time.Second
+	for i := 0; i < 100; i++ {
+		result, err := r.Reconcile(ctx, request)
+		if !errors.Is(err, failure) || result.RequeueAfter != 0 || provider.calls != 1 || provider.withdrawals != 0 {
+			t.Fatalf("read retry %d hid the error or mutated AFD: result=%+v err=%v provider=%+v", i, result, err, provider)
+		}
+		if got := r.retryLimiter.When(request); got != want {
+			t.Fatalf("read retry %d delay=%s, want %s", i, got, want)
+		}
+		want = min(2*want, 30*time.Second)
+	}
+	assertHTTPGatewayReadiness(t, c, gateway, false)
 }
 
 type recordingGatewayRetryLimiter struct {

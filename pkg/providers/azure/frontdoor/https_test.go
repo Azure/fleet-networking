@@ -291,26 +291,22 @@ func TestHTTPSIsolationPrunesBeforeAddingAndRequiresAbsence(t *testing.T) {
 	}
 }
 
-func TestHTTPSSuspensionUsesCallerBudgetAndPreservesCancellation(t *testing.T) {
+func TestHTTPSReadTimeoutPreservesCancellationWithoutSuspension(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		callerTimeout time.Duration
 		cancelCaller  bool
 		wantErr       error
-		wantState     EndpointSuspensionState
 	}{
-		{"graph deadline", time.Minute, false, context.DeadlineExceeded, EndpointSuspensionPending},
-		{"caller cancellation", time.Minute, true, context.Canceled, ""},
-		{"caller deadline", 10 * time.Second, false, context.DeadlineExceeded, ""},
+		{"graph deadline", time.Minute, false, context.DeadlineExceeded},
+		{"caller cancellation", time.Minute, true, context.Canceled},
+		{"caller deadline", 10 * time.Second, false, context.DeadlineExceeded},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f, _ := httpsFixture(t)
 				f.endpoint.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
 				steps := f.roots()[:1]
-				if tt.wantState != "" {
-					steps = append(steps, suspendEndpointSteps(f)...)
-				}
 				ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
 				defer cancel()
 				provider, calls := routeProvisioningClient(t, f, steps, func(n int) {
@@ -323,11 +319,11 @@ func TestHTTPSSuspensionUsesCallerBudgetAndPreservesCancellation(t *testing.T) {
 					}
 				})
 				got, err := provider.ReconcileHTTPPreview(ctx, f.snapshot.owner, f.snapshot.model)
-				if !errors.Is(err, tt.wantErr) || got.State != HTTPPreviewSuspending || got.EndpointHostName != "" ||
-					got.Suspension.State != tt.wantState || *calls != len(steps) {
+				if !errors.Is(err, tt.wantErr) || got.State == HTTPPreviewSuspending || got.EndpointHostName != "" ||
+					got.Suspension.State != "" || *calls != len(steps) {
 					t.Fatalf("incorrect timeout enforcement: %+v %v (%d/%d)", got, err, *calls, len(steps))
 				}
-				if tt.wantState != "" && ctx.Err() != nil {
+				if tt.name == "graph deadline" && ctx.Err() != nil {
 					t.Fatalf("graph timeout exhausted the caller budget: %v", ctx.Err())
 				}
 			})
@@ -335,31 +331,111 @@ func TestHTTPSSuspensionUsesCallerBudgetAndPreservesCancellation(t *testing.T) {
 	}
 }
 
-func TestHTTPSInventoryFailureAttemptsSuspensionAndSurfacesDeniedEnforcement(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		t.Run(map[bool]string{false: "suspension submitted", true: "suspension denied"}[denied], func(t *testing.T) {
-			f, route := httpsFixture(t)
-			f.endpoint.Properties.EnabledState, route.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled), ptr.To(armcdn.EnabledStateEnabled)
-			steps := append(httpPreviewReads(f, route), httpPreviewInventory(f, route)...)
-			steps[len(steps)-1].status = http.StatusForbidden
-			suspension := suspendEndpointSteps(f)
-			if denied {
-				suspension[len(suspension)-1].status = http.StatusForbidden
+func TestHTTPSARMReadFailuresRetryWithoutSuspension(t *testing.T) {
+	for _, phase := range []string{"enabled", "disabled staging", "stale origin cleanup", "missing origin creation", "pending profile withdrawal"} {
+		f, route := httpsFixture(t)
+		f.endpoint.Properties.EnabledState, route.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled), ptr.To(armcdn.EnabledStateEnabled)
+		reads := append(httpPreviewReads(f, route), httpPreviewInventory(f, route)...)
+		switch phase {
+		case "disabled staging":
+			f.endpoint.Properties.EnabledState, route.Properties.EnabledState = ptr.To(armcdn.EnabledStateDisabled), ptr.To(armcdn.EnabledStateDisabled)
+			reads = append(httpPreviewReads(f, route), completeStagingSteps(f, route)...)
+		case "stale origin cleanup":
+			stale := retiredOrigin(t, f, "removed-member")
+			origins := []armcdn.AFDOrigin{f.originRead(0).body.(armcdn.AFDOrigin), f.originRead(1).body.(armcdn.AFDOrigin), stale}
+			reads = append(httpPreviewReads(f, route), httpsInventoryWithOrigins(f, route, origins)...)
+			reads = append(reads, backendStep{method: http.MethodGet,
+				suffix: "/originGroups/" + f.graph.Backends.OriginGroups[0].Name + "/origins/" + *stale.Name,
+				status: http.StatusOK, body: stale})
+			reads = append(reads, f.roots()...)
+		case "missing origin creation":
+			reads = append(httpPreviewReads(f, route), httpsInventoryWithOrigins(f, route, []armcdn.AFDOrigin{f.originRead(1).body.(armcdn.AFDOrigin)})...)
+			reads = append(reads, f.roots()...)
+			reads = append(reads, f.originRead(0))
+		case "pending profile withdrawal":
+			f.snapshot.profile.Properties.ProvisioningState = ptr.To(armcdn.ProfileProvisioningStateUpdating)
+			reads = append(f.roots()[:1], f.roots()...)
+		}
+		for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusGatewayTimeout} {
+			for i := range reads {
+				t.Run(fmt.Sprintf("%s/status=%d/read=%d%s", phase, status, i, reads[i].suffix), func(t *testing.T) {
+					// Any request after the failed read, including a fallback GET, fails the fixture.
+					steps := append([]backendStep(nil), reads[:i+1]...)
+					steps[i].status = status
+					provider, calls := routeProvisioningClient(t, f, steps, nil)
+					got, err := provider.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
+					var responseErr *azcore.ResponseError
+					if !errors.As(err, &responseErr) || responseErr.StatusCode != status ||
+						got.State == HTTPPreviewSuspending || got.Suspension.State != "" ||
+						got.EndpointHostName != "" || *calls != len(steps) {
+						t.Fatalf("failed ARM read mutated traffic or hid its error: %+v %v (%d/%d)", got, err, *calls, len(steps))
+					}
+				})
 			}
-			steps = append(steps, suspension...)
-			provider, calls := routeProvisioningClient(t, f, steps, nil)
-			got, err := provider.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
-			if err == nil || !strings.Contains(err.Error(), "list unsupported AFD secrets inventory") || got.State != HTTPPreviewSuspending ||
-				got.EndpointHostName != "" || *calls != len(steps) {
-				t.Fatalf("inventory uncertainty was hidden: %+v %v (%d/%d)", got, err, *calls, len(steps))
-			}
-			if denied {
-				if got.Suspension.State != "" || !strings.Contains(err.Error(), "suspend owned AFD endpoint") {
-					t.Fatalf("denied enforcement reported as successful: %+v %v", got, err)
+		}
+	}
+}
+
+func TestHTTPSReadTransportFailureRetriesWithoutSuspension(t *testing.T) {
+	f, _ := httpsFixture(t)
+	failure := errors.New("ARM connection reset")
+	options, _ := backendProvisioningOptions(t, f, nil, nil)
+	requests := 0
+	options.Transport = cleanupTransport(func(request *http.Request) (*http.Response, error) {
+		requests++
+		if request.Method != http.MethodGet {
+			t.Fatalf("failed read triggered %s", request.Method)
+		}
+		return nil, failure
+	})
+	provider, err := NewRouteProvisioner(f.snapshot.scope, cleanupCredential{}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := provider.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
+	if !errors.Is(err, failure) || requests != 1 || got.State == HTTPPreviewSuspending || got.EndpointHostName != "" {
+		t.Fatalf("transport failure hid its error or retried suspension: %+v %v requests=%d", got, err, requests)
+	}
+}
+
+func TestHTTPSWriteFailureStillAttemptsSafetySuspension(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusGatewayTimeout} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, route := httpsFixture(t)
+				f.endpoint.Properties.EnabledState, route.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled), ptr.To(armcdn.EnabledStateEnabled)
+				stale := retiredOrigin(t, f, "removed-member")
+				origins := []armcdn.AFDOrigin{f.originRead(0).body.(armcdn.AFDOrigin), f.originRead(1).body.(armcdn.AFDOrigin), stale}
+				steps := append(httpPreviewReads(f, route), httpsInventoryWithOrigins(f, route, origins)...)
+				suffix := "/originGroups/" + f.graph.Backends.OriginGroups[0].Name + "/origins/" + *stale.Name
+				steps = append(steps, backendStep{method: http.MethodGet, suffix: suffix, status: http.StatusOK, body: stale})
+				steps = append(steps, f.roots()...)
+				steps = append(steps, backendStep{method: http.MethodDelete, suffix: suffix, status: status})
+				writeAt := len(steps)
+				steps = append(steps, suspendEndpointSteps(f)...)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				provider, calls := routeProvisioningClient(t, f, steps, func(n int) {
+					if n == writeAt && status == http.StatusGatewayTimeout {
+						// Only the graph budget expires; suspension must still honor the caller budget.
+						time.Sleep(31 * time.Second)
+					}
+				})
+				got, err := provider.ReconcileHTTPPreview(ctx, f.snapshot.owner, f.snapshot.model)
+				if err == nil || got.State != HTTPPreviewSuspending || got.Suspension.State != EndpointSuspensionPending ||
+					got.EndpointHostName != "" || *calls != len(steps) || ctx.Err() != nil {
+					t.Fatalf("write failure bypassed bounded safety suspension: %+v %v (%d/%d) caller=%v", got, err, *calls, len(steps), ctx.Err())
 				}
-			} else if got.Suspension.State != EndpointSuspensionPending {
-				t.Fatalf("submission reported as observed suspension: %+v", got)
-			}
+				if status == http.StatusGatewayTimeout && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("write deadline was lost: %v", err)
+				}
+				if status == http.StatusForbidden {
+					var responseErr *azcore.ResponseError
+					if !errors.As(err, &responseErr) || responseErr.StatusCode != status {
+						t.Fatalf("write rejection was lost: %v", err)
+					}
+				}
+			})
 		})
 	}
 }

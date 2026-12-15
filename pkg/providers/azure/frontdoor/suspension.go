@@ -49,15 +49,16 @@ func (p *RouteProvisioner) SuspendEndpoint(ctx context.Context, owner GatewayOwn
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Keep failed authorization reads retry-only, even for an outer safety handler.
 	profile, err := root.profiles.Get(ctx, root.scope.ResourceGroup, requests.ProfileName, nil)
 	if err := ctx.Err(); err != nil {
-		return EndpointSuspensionResult{}, err
+		return EndpointSuspensionResult{}, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		return EndpointSuspensionResult{State: EndpointAbsent}, nil
 	}
 	if err != nil {
-		return EndpointSuspensionResult{}, fmt.Errorf("observe AFD profile before suspension: %w", err)
+		return EndpointSuspensionResult{}, &armReadError{fmt.Errorf("observe AFD profile before suspension: %w", err)}
 	}
 	// Ownership, not profile configuration readiness, authorizes child suspension.
 	if err := VerifyProfileOwnership(root.scope, owner, profile.Profile); err != nil {
@@ -65,13 +66,13 @@ func (p *RouteProvisioner) SuspendEndpoint(ctx context.Context, owner GatewayOwn
 	}
 	endpoint, err := root.endpoints.Get(ctx, root.scope.ResourceGroup, requests.ProfileName, requests.EndpointName, nil)
 	if err := ctx.Err(); err != nil {
-		return EndpointSuspensionResult{}, err
+		return EndpointSuspensionResult{}, &armReadError{err}
 	}
 	if azureerrors.IsNotFound(err) {
 		return EndpointSuspensionResult{State: EndpointAbsent}, nil
 	}
 	if err != nil {
-		return EndpointSuspensionResult{}, fmt.Errorf("observe AFD endpoint before suspension: %w", err)
+		return EndpointSuspensionResult{}, &armReadError{fmt.Errorf("observe AFD endpoint before suspension: %w", err)}
 	}
 	if err := verifyEndpointIdentity(requests, endpoint.AFDEndpoint); err != nil {
 		return EndpointSuspensionResult{}, err

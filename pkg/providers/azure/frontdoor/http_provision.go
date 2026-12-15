@@ -44,7 +44,7 @@ type HTTPPreviewProvisioningResult struct {
 
 // graphMismatchError identifies affirmative configuration/approval evidence.
 // In HTTP mode, SDK, cancellation and ambiguous inventory errors do not
-// authorize suspension.
+// authorize suspension. Failed ARM reads never authorize extra suspension.
 type graphMismatchError struct{ message string }
 
 func (e *graphMismatchError) Error() string { return e.message }
@@ -53,9 +53,15 @@ func graphMismatch(format string, args ...interface{}) error {
 	return &graphMismatchError{message: fmt.Sprintf(format, args...)}
 }
 
+// armReadError distinguishes failed reads from unsafe observations and ambiguous
+// writes while preserving SDK/context error identity through provisioning helpers.
+type armReadError struct{ error }
+
+func (e *armReadError) Unwrap() error { return e.error }
+
 // ReconcileHTTPPreview maintains the gated private HTTP graph with at most one
-// graph write and a 30-second graph budget, without LRO polling. HTTPS errors
-// trigger a separately bounded suspension using the original caller context.
+// graph write and a 30-second graph budget, without LRO polling. HTTPS errors,
+// except failed ARM reads, trigger separately bounded safety suspension.
 // Callers must first persist cleanup ownership/finalizers and revalidate current
 // authorization. The enabled manager injects this lifecycle; live platform and
 // traffic proof remain separate.
@@ -97,7 +103,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	scope, roots := p.backends.roots.scope, graph.Roots
 	route, err := p.routes.Get(ctx, scope.ResourceGroup, roots.ProfileName, roots.EndpointName, graph.RouteName, nil)
 	if ctx.Err() != nil {
-		return HTTPPreviewProvisioningResult{}, ctx.Err()
+		return HTTPPreviewProvisioningResult{}, &armReadError{ctx.Err()}
 	}
 	if azureerrors.IsNotFound(err) {
 		if endpointState == armcdn.EnabledStateEnabled {
@@ -106,7 +112,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 		return p.stageHTTPPreview(ctx, owner, model)
 	}
 	if err != nil {
-		return HTTPPreviewProvisioningResult{}, fmt.Errorf("observe HTTP activation route: %w", err)
+		return HTTPPreviewProvisioningResult{}, &armReadError{fmt.Errorf("observe HTTP activation route: %w", err)}
 	}
 	if err := verifyRouteIdentity(graph, route.Route); err != nil {
 		return HTTPPreviewProvisioningResult{}, err
@@ -167,7 +173,9 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 
 func (p *RouteProvisioner) suspendUnverifiedTLS(ctx context.Context, owner GatewayOwner, secure bool,
 	result *HTTPPreviewProvisioningResult, reconcileErr *error) {
-	if !secure || *reconcileErr == nil {
+	var readErr *armReadError
+	// No unsafe state was proved by a failed read; leave AFD unchanged and retry.
+	if !secure || *reconcileErr == nil || errors.As(*reconcileErr, &readErr) {
 		return
 	}
 	suspension, err := p.SuspendEndpoint(ctx, owner)

@@ -95,7 +95,8 @@ func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *ga
 		staging.http.State != frontdoor.HTTPPreviewProgrammed {
 		return false, cause
 	}
-	suspended, err := r.suspendUncertainTLS(ctx, gateway, cause)
+	// Provider success does not turn a later Kubernetes read failure into revocation.
+	suspended, err := r.suspendChangedTLS(ctx, gateway, staging.model, cause)
 	return gatewayIsolationObserved(suspended), err
 }
 
@@ -198,15 +199,10 @@ func (r *Reconciler) suspendUnprogrammableGateway(ctx context.Context, gateway *
 		suspension: &frontdoor.EndpointSuspensionResult{}}
 	owner, err := r.unprogrammableOwner(ctx, gateway)
 	if err != nil {
-		// Initial resolution found unprogrammable intent. HTTPS fails closed if
-		// withdrawal revalidation fails rather than retaining potentially revoked
-		// authorization; the fallback independently rechecks ownership before suspension.
-		suspended, suspendErr := r.suspendUncertainTLS(ctx, gateway, err)
-		if suspended != nil {
-			return suspended, suspendErr
-		}
-		staging.err = suspendErr
-		return staging, suspendErr
+		// An earlier invalid model is not current authorization to withdraw when
+		// its revalidation fails or the intent has recovered.
+		staging.err = err
+		return staging, err
 	}
 	start := time.Now()
 	*staging.suspension, staging.err = r.suspendEndpoint(ctx, owner)

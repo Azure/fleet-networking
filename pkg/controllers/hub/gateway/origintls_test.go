@@ -568,7 +568,7 @@ func TestTLSControllerDiscoveryExclusionAndInvalidHubPolicy(t *testing.T) {
 	}
 }
 
-func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
+func TestControllerEarlyInventoryFailureRetriesWithoutSuspension(t *testing.T) {
 	for _, mode := range []string{string(gatewayv1.HTTPProtocolType), string(gatewayv1.HTTPSProtocolType), "mixed"} {
 		secure := mode != string(gatewayv1.HTTPProtocolType)
 		for _, namespaceRead := range []bool{false, true} {
@@ -599,7 +599,7 @@ func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				failure := errors.New("injected early inventory read failure")
+				failure := apierrors.NewTimeoutError("injected early inventory read timeout", 1)
 				r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 						if _, routes := list.(*gatewayv1.HTTPRouteList); routes && !namespaceRead {
@@ -619,13 +619,9 @@ func TestControllerEarlyInventoryFailureSuspendsOnlyHTTPS(t *testing.T) {
 					if _, err := r.Reconcile(ctx, request); !errors.Is(err, failure) {
 						t.Fatalf("inventory error was lost: %v", err)
 					}
-					wantWithdrawals := withdrawals
-					if secure {
-						wantWithdrawals += attempt
-					}
-					if provider.calls != calls || provider.withdrawals != wantWithdrawals {
-						t.Fatalf("inventory failure reached provisioning or skipped suspension: calls=%d/%d withdrawals=%d/%d",
-							provider.calls, calls, provider.withdrawals, wantWithdrawals)
+					if provider.calls != calls || provider.withdrawals != withdrawals {
+						t.Fatalf("inventory failure reached provisioning or suspension: calls=%d/%d withdrawals=%d/%d",
+							provider.calls, calls, provider.withdrawals, withdrawals)
 					}
 					assertHTTPGatewayReadiness(t, c, gateway, false)
 				}
@@ -693,7 +689,7 @@ func TestTLSEarlyInventoryFailureDoesNotSuspendAfterOwnershipLoss(t *testing.T) 
 	}
 }
 
-func TestPreparationReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+func TestPreparationReadFailureRetriesWithoutSuspension(t *testing.T) {
 	for _, tt := range []struct {
 		name                            string
 		policy, http, graphOnly, denied bool
@@ -708,7 +704,7 @@ func TestPreparationReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 		{name: "disabled graph staging preserved", graphOnly: true, failAt: 2},
 		{name: "finalizer lost", failAt: 2, ownershipLoss: "finalizer"},
 		{name: "generation changed", failAt: 2, ownershipLoss: "generation"},
-		{name: "suspension denied", policy: true, failAt: 2, denied: true},
+		{name: "suspension failure not consulted", policy: true, failAt: 2, denied: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -762,28 +758,18 @@ func TestPreparationReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 				t.Fatalf("preparation failure was lost or reached provisioning: staging=%+v err=%v reads=%d calls=%d/%d",
 					staging, err, reads, provider.calls, stager.calls)
 			}
-			suspend := !tt.http && !tt.graphOnly && tt.ownershipLoss == ""
-			if suspend {
-				if provider.withdrawals != 1 || !staging.invalid || staging.suspension == nil {
-					t.Fatalf("late TLS uncertainty bypassed suspension: staging=%+v withdrawals=%d", staging, provider.withdrawals)
-				}
-			} else {
-				if provider.withdrawals != 0 || stager.suspensions != 0 {
-					t.Fatalf("inapplicable suspension reached provider: provider=%+v stager=%+v", provider, stager)
-				}
-				assertPreparationStagingPreserved(t, staging, gateway, failure, tt.graphOnly)
+			if provider.withdrawals != 0 || stager.suspensions != 0 {
+				t.Fatalf("failed preparation read reached suspension: provider=%+v stager=%+v", provider, stager)
 			}
-			if tt.denied && (!errors.Is(err, denied) || !errors.Is(staging.err, denied)) {
-				t.Fatalf("preparation failure hid denied enforcement: staging=%+v err=%v", staging, err)
-			}
-			if tt.ownershipLoss == "generation" && !errors.Is(err, errProvisioningIntentChanged) {
-				t.Fatalf("preparation failure hid changed ownership: %v", err)
+			assertPreparationStagingPreserved(t, staging, gateway, failure, tt.graphOnly)
+			if errors.Is(err, denied) {
+				t.Fatalf("preparation read failure attempted enforcement: %v", err)
 			}
 		})
 	}
 }
 
-func TestWithdrawalRevalidationFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+func TestWithdrawalRevalidationFailureRetriesWithoutSuspension(t *testing.T) {
 	for _, tt := range []struct {
 		name                 string
 		policy, http, denied bool
@@ -794,7 +780,7 @@ func TestWithdrawalRevalidationFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 		{name: "HTTP read failure", http: true},
 		{name: "finalizer lost", ownershipLoss: "finalizer"},
 		{name: "generation changed", ownershipLoss: "generation"},
-		{name: "suspension denied", policy: true, denied: true},
+		{name: "suspension failure not consulted", policy: true, denied: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -856,20 +842,13 @@ func TestWithdrawalRevalidationFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			if !errors.Is(err, failure) {
 				t.Fatalf("withdrawal revalidation error was lost: %v", err)
 			}
-			wantWithdrawals := 0
-			if !tt.http && tt.ownershipLoss == "" {
-				wantWithdrawals = 1
-			}
-			if provider.calls != 1 || provider.withdrawals != wantWithdrawals {
-				t.Fatalf("withdrawal revalidation bypassed isolation or ownership: calls=%d withdrawals=%d/%d",
-					provider.calls, provider.withdrawals, wantWithdrawals)
+			if provider.calls != 1 || provider.withdrawals != 0 {
+				t.Fatalf("failed withdrawal revalidation reached AFD: calls=%d withdrawals=%d",
+					provider.calls, provider.withdrawals)
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, false)
-			if tt.denied && !errors.Is(err, denied) {
-				t.Fatalf("withdrawal failure hid denied enforcement: %v", err)
-			}
-			if tt.ownershipLoss == "generation" && !errors.Is(err, errProvisioningIntentChanged) {
-				t.Fatalf("withdrawal failure hid changed ownership: %v", err)
+			if errors.Is(err, denied) {
+				t.Fatalf("withdrawal read failure attempted enforcement: %v", err)
 			}
 		})
 	}
@@ -883,7 +862,7 @@ func assertPreparationStagingPreserved(t *testing.T, staging *gatewayStaging, ga
 	}
 }
 
-func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
+func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 	failure, denied, patchDenied := errors.New("post-provider inventory unavailable"),
 		errors.New("suspension denied"), errors.New("status patch denied")
 	for _, tt := range []struct {
@@ -902,7 +881,7 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 		{name: "HTTP unchanged", http: true, failAt: 2},
 		{name: "finalizer lost", failAt: 2, loseFinalizer: true},
 		{name: "generation changed", failAt: 2, changeGeneration: true},
-		{name: "suspension denied", denied: true, failAt: 2},
+		{name: "suspension failure not consulted", denied: true, failAt: 2},
 		{name: "retry revalidates current intent", policy: true, conflict: true, recoverOnRetry: true, failAt: 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -955,27 +934,23 @@ func TestPostProviderReadFailureSuspendsOnlyOwnedHTTPS(t *testing.T) {
 			if !errors.Is(err, failure) || reads < tt.failAt || provider.calls != 2 {
 				t.Fatalf("post-provider failure was lost or provisioning repeated: err=%v reads=%d calls=%d", err, reads, provider.calls)
 			}
-			wantWithdrawals := 0
-			if !tt.http && !tt.loseFinalizer && !tt.changeGeneration {
-				wantWithdrawals = 1
-			}
-			if provider.withdrawals != wantWithdrawals || (tt.conflict && patches != 2) {
-				t.Fatalf("post-provider failure bypassed isolation or retried suspension: withdrawals=%d/%d patches=%d",
-					provider.withdrawals, wantWithdrawals, patches)
+			if provider.withdrawals != 0 || (tt.conflict && patches != 2) {
+				t.Fatalf("post-provider read failure attempted suspension or skipped status retry: withdrawals=%d patches=%d",
+					provider.withdrawals, patches)
 			}
 			wantDelay := 30 * time.Second
-			if wantWithdrawals == 1 && provider.err == nil {
-				wantDelay = 40 * time.Second
-			}
 			for i := 0; i < 3; i++ {
 				r.retryLimiter.When(request)
 			}
 			if got := r.retryLimiter.When(request); got != wantDelay {
 				t.Fatalf("post-provider retry delay=%s, want %s", got, wantDelay)
 			}
-			// A denied status patch retains old readiness, but must not prevent suspension.
+			// A denied status patch can retain old readiness; the error remains visible.
 			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
-			assertPostProviderErrors(t, err, provider.err, tt.patchErr, tt.changeGeneration)
+			assertPostProviderErrors(t, err, nil, tt.patchErr, false)
+			if errors.Is(err, denied) {
+				t.Fatalf("post-provider read failure attempted enforcement: %v", err)
+			}
 		})
 	}
 }
@@ -1067,6 +1042,48 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
 			assertPostProviderErrors(t, err, provider.err, tt.patchErr, false)
+		})
+	}
+}
+
+func TestChangedTLSRequiresSuccessfulCurrentIntentReads(t *testing.T) {
+	for _, dependency := range []string{"hub", "Gateway", "GatewayClass", "policies", "exports", "recovered intent"} {
+		t.Run(dependency, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}); err != nil {
+				t.Fatal(err)
+			}
+			if dependency != "recovered intent" {
+				if err := c.Delete(ctx, hubTLSBackendPolicy("store", "api")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failure := apierrors.NewTimeoutError("current withdrawal observation timed out", 1)
+			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+					_, hub := object.(*corev1.Namespace)
+					_, gateway := object.(*gatewayv1.Gateway)
+					_, class := object.(*gatewayv1.GatewayClass)
+					if (dependency == "hub" && hub) || (dependency == "Gateway" && gateway) || (dependency == "GatewayClass" && class) {
+						return failure
+					}
+					return cl.Get(ctx, key, object, opts...)
+				},
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					_, policies := list.(*gatewayv1.BackendTLSPolicyList)
+					_, exports := list.(*fleetnetv1alpha1.InternalServiceExportList)
+					if (dependency == "policies" && policies) || (dependency == "exports" && exports) {
+						return failure
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			})
+			staging, err := r.suspendChangedTLS(ctx, gateway, provider.model, errProvisioningIntentChanged)
+			if staging != nil || provider.withdrawals != 0 || !errors.Is(err, errProvisioningIntentChanged) ||
+				(dependency != "recovered intent" && !errors.Is(err, failure)) {
+				t.Fatalf("changed intent bypassed current reads or recovery: staging=%+v err=%v withdrawals=%d", staging, err, provider.withdrawals)
+			}
 		})
 	}
 }
