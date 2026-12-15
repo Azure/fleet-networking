@@ -691,7 +691,8 @@ or authorize ingress without a Gateway/HTTPRoute.
 
 Apply these resources in the hub's `store` namespace after the operator has
 configured the existing `fleet-afd` GatewayClass. Member ServiceExports must
-identify the same `store/store` logical service.
+identify the same `store/store` logical service. Replace `store-afd-rg` with
+the name of an existing customer resource group in the controller's subscription.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -713,6 +714,8 @@ kind: Gateway
 metadata:
   name: store-https
   namespace: store
+  annotations:
+    networking.fleet.azure.com/afd-resource-group: store-afd-rg
 spec:
   gatewayClassName: fleet-afd
   listeners:
