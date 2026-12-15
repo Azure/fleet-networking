@@ -78,7 +78,7 @@ func tlsControllerFixture(t *testing.T, members int) (client.Client, *gatewayv1.
 	provider := &fakeHTTPProvisioner{}
 	provider.progress.State, provider.progress.EndpointHostName = "Programmed", httpPreviewHostname
 	provider.suspension.State = "Suspended"
-	return c, gateway, route, &Reconciler{Client: c, APIReader: c,
+	return c, gateway, route, &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: c,
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}, provider
 }
 

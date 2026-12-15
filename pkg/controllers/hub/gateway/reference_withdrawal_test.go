@@ -649,7 +649,7 @@ func TestTLSInventoryErrorPreservesStagedReferenceDenial(t *testing.T) {
 		},
 	})
 	provider := &fakeHTTPProvisioner{}
-	r := &Reconciler{Client: c, APIReader: reader,
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: reader,
 		ProfileCleanup: &fakeProfileCleaner{}, HTTPProvisioner: provider}
 	staging, err := r.stageGraph(context.Background(), gateway)
 	if !errors.Is(err, failure) || staging == nil || staging.denial == nil ||

@@ -20,6 +20,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/common/origintls"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
@@ -56,7 +57,8 @@ var _ = Describe("HTTPS intent with real CRD admission and dependency watches", 
 		Expect(integrationClient.Status().Update(ctx, export)).To(Succeed())
 		policy := hubTLSBackendPolicy(namespace.Name, service.Name)
 		Expect(integrationClient.Create(ctx, policy)).To(Succeed())
-		gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: "https"},
+		gateway := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: namespace.Name, Name: "https",
+			Annotations: map[string]string{annotations.AFDResourceGroupAnnotation: testGatewayGroup}},
 			Spec: gatewayv1.GatewaySpec{GatewayClassName: gatewayv1.ObjectName(class.Name), Listeners: []gatewayv1.Listener{{
 				Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
 				TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
