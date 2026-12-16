@@ -261,11 +261,14 @@ func (p *RouteProvisioner) VerifyEnabledHTTPPreview(ctx context.Context, owner G
 
 func (p *RouteProvisioner) reconcileUnreadyHTTPRoots(ctx context.Context, owner GatewayOwner,
 	model gatewaymodel.GlobalGateway, profile armcdn.Profile) (HTTPPreviewProvisioningResult, error) {
-	if model.Listeners[0].Protocol != gatewaymodel.ProtocolHTTPS || profile.ID == nil {
+	usesTLS := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
+	usesWAF := model.WAFPolicyID != ""
+	requiresProtection := usesTLS || usesWAF
+	if !requiresProtection || profile.ID == nil {
 		return p.stageHTTPPreview(ctx, owner, model)
 	}
 	result, err := p.suspendHTTPPreview(ctx, owner, fmt.Sprintf(
-		"owned AFD profile pending (provisioning=%s, resource=%s); HTTPS inventory cannot be verified",
+		"owned AFD profile pending (provisioning=%s, resource=%s); TLS/WAF protection cannot be verified",
 		ptr.Deref(profile.Properties.ProvisioningState, ""), ptr.Deref(profile.Properties.ResourceState, "")))
 	if result.Suspension.State == EndpointAbsent || result.Suspension.State == EndpointSuspended {
 		// Fresh provisioning and already isolated endpoints can wait asynchronously.

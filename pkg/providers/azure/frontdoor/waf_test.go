@@ -59,6 +59,25 @@ func wafRead(policy armcdn.SecurityPolicy) backendStep {
 		status: http.StatusOK, body: policy}
 }
 
+func TestWAFPendingProfileReadFailureRetriesWithoutSuspension(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f, _, _ := wafFixture(t)
+			f.snapshot.profile.Properties.ProvisioningState = ptr.To(armcdn.ProfileProvisioningStateUpdating)
+			f.endpoint.Properties.EnabledState = ptr.To(armcdn.EnabledStateEnabled)
+			steps := []backendStep{f.roots()[0], f.roots()[0]}
+			steps[1].status = status
+			provider, calls := routeProvisioningClient(t, f, steps, nil)
+			got, err := provider.ReconcileHTTPPreview(context.Background(), f.snapshot.owner, f.snapshot.model)
+			var responseError *azcore.ResponseError
+			if !errors.As(err, &responseError) || responseError.StatusCode != status ||
+				got.EndpointHostName != "" || *calls != len(steps) {
+				t.Fatalf("failed profile read did not remain retry-only: %+v, %v, calls=%d", got, err, *calls)
+			}
+		})
+	}
+}
+
 func TestWAFRequest(t *testing.T) {
 	f, _, _ := wafFixture(t)
 	data, err := json.Marshal(securityPolicyRequest(f.graph.Roots, testWAFPolicyID))

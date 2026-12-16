@@ -502,20 +502,24 @@ func TestPendingOriginInventorySuspendsOnlyEnabledHTTPS(t *testing.T) {
 	}
 }
 
-func TestPendingProfileChecksHTTPSIsolation(t *testing.T) {
+func TestPendingProfileChecksProtectionIsolation(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		secure      bool
+		waf         bool
 		profile     armcdn.ProfileProvisioningState
 		endpoint    armcdn.EnabledState
 		wantState   HTTPPreviewProvisioningState
 		wantSuspend EndpointSuspensionState
 	}{
-		{"enabled HTTPS", true, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateEnabled, HTTPPreviewSuspending, EndpointSuspensionPending},
-		{"disabled HTTPS", true, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateDisabled, HTTPPreviewPending, EndpointSuspended},
-		{"fresh HTTPS profile", true, armcdn.ProfileProvisioningStateCreating, "", HTTPPreviewPending, EndpointAbsent},
-		{"absent HTTPS profile", true, "", "", HTTPPreviewStaging, ""},
-		{"enabled HTTP", false, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateEnabled, HTTPPreviewStaging, ""},
+		{"enabled HTTPS", true, false, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateEnabled, HTTPPreviewSuspending, EndpointSuspensionPending},
+		{"disabled HTTPS", true, false, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateDisabled, HTTPPreviewPending, EndpointSuspended},
+		{"fresh HTTPS profile", true, false, armcdn.ProfileProvisioningStateCreating, "", HTTPPreviewPending, EndpointAbsent},
+		{"absent HTTPS profile", true, false, "", "", HTTPPreviewStaging, ""},
+		{"enabled HTTP", false, false, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateEnabled, HTTPPreviewStaging, ""},
+		{"enabled HTTP with WAF", false, true, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateEnabled, HTTPPreviewSuspending, EndpointSuspensionPending},
+		{"disabled HTTP with WAF", false, true, armcdn.ProfileProvisioningStateUpdating, armcdn.EnabledStateDisabled, HTTPPreviewPending, EndpointSuspended},
+		{"absent HTTP WAF profile", false, true, "", "", HTTPPreviewStaging, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			model := backendModel()
@@ -524,6 +528,9 @@ func TestPendingProfileChecksHTTPSIsolation(t *testing.T) {
 				model.Routes[0].Rules[0].Backends[0].ExcludedOrigins = []gatewaymodel.ExcludedOrigin{
 					{Cluster: "excluded-member", Reason: "PrivateOriginUnavailable"},
 				}
+			}
+			if tt.waf {
+				model.WAFPolicyID = testWAFPolicyID
 			}
 			f, _ := httpsFixtureForModel(t, model)
 			f.snapshot.profile.Properties.ProvisioningState = ptr.To(tt.profile)
@@ -537,7 +544,7 @@ func TestPendingProfileChecksHTTPSIsolation(t *testing.T) {
 				steps[0].status = http.StatusNotFound
 				steps = append(steps, steps[0], backendStep{method: http.MethodPut,
 					status: http.StatusAccepted, body: f.snapshot.profile, want: f.graph.Roots.Profile})
-			case !tt.secure:
+			case !tt.secure && !tt.waf:
 				steps = append(steps, f.roots()[0])
 			default:
 				suspension := f.roots()
