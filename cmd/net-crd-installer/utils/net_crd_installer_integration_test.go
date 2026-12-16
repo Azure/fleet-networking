@@ -7,6 +7,9 @@ package utils
 
 import (
 	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -170,12 +173,12 @@ var _ = Describe("AFD GatewayClass installation", func() {
 	})
 
 	It("fails when the installed GatewayClass CRD does not serve v1", func() {
-		createTestGatewayClassCRD("v1beta1")
+		createTestGatewayClassCRD(false)
 		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(MatchError(ContainSubstring("does not serve v1")))
 	})
 
 	It("creates the default class after the CRD is ready and leaves it unchanged on retry", func() {
-		createTestGatewayClassCRD("v1")
+		createTestGatewayClassCRD(true)
 		Expect(InstallAFDGatewayClass(ctx, k8sClient)).To(Succeed())
 		var created gatewayv1.GatewayClass
 		Expect(k8sClient.Get(ctx, classKey, &created)).To(Succeed())
@@ -189,7 +192,7 @@ var _ = Describe("AFD GatewayClass installation", func() {
 	})
 
 	It("rejects a same-name class owned by another controller", func() {
-		crd := createTestGatewayClassCRD("v1")
+		crd := createTestGatewayClassCRD(true)
 		Eventually(func() error {
 			return k8sClient.Create(ctx, &gatewayv1.GatewayClass{
 				ObjectMeta: metav1.ObjectMeta{Name: classKey.Name},
@@ -204,24 +207,16 @@ var _ = Describe("AFD GatewayClass installation", func() {
 	})
 })
 
-func createTestGatewayClassCRD(version string) *apiextensionsv1.CustomResourceDefinition {
-	preserveUnknown := true
-	crd := &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "gatewayclasses.gateway.networking.k8s.io",
-			Annotations: map[string]string{apiextensionsv1.KubeAPIApprovedAnnotation: "unapproved, envtest fixture"},
-		},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: gatewayv1.GroupName,
-			Scope: apiextensionsv1.ClusterScoped,
-			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: "gatewayclasses", Kind: "GatewayClass"},
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
-				Name: version, Served: true, Storage: true,
-				Schema: &apiextensionsv1.CustomResourceValidation{
-					OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserveUnknown},
-				},
-			}},
-		},
+// createTestGatewayClassCRD installs the real GatewayClass CRD from the selected gateway-api module.
+func createTestGatewayClassCRD(serveV1 bool) *apiextensionsv1.CustomResourceDefinition {
+	module, err := exec.CommandContext(ctx, "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
+	Expect(err).NotTo(HaveOccurred())
+	crd, err := getCRDFromPath(filepath.Join(strings.TrimSpace(string(module)), "config", "crd", "standard", "gateway.networking.k8s.io_gatewayclasses.yaml"), scheme)
+	Expect(err).NotTo(HaveOccurred())
+	for i := range crd.Spec.Versions {
+		if crd.Spec.Versions[i].Name == gatewayv1.GroupVersion.Version {
+			crd.Spec.Versions[i].Served = serveV1
+		}
 	}
 	Expect(k8sClient.Create(ctx, crd)).To(Succeed())
 	DeferCleanup(func() {
