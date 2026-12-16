@@ -66,15 +66,12 @@ func (p *RouteProvisioner) WithdrawHTTPPreview(ctx context.Context, owner Gatewa
 	if err := p.verifyUnsupportedInventory(ctx, graph); err != nil {
 		return EndpointSuspensionResult{}, err
 	}
-	if err := p.verifyWAFPolicyInventory(ctx, graph); err != nil {
-		var change *wafPolicyChange
-		if errors.As(err, &change) {
-			if err := p.reconcileWAFPolicy(ctx, owner, graph, change); err != nil {
-				return EndpointSuspensionResult{}, err
-			}
-			return EndpointSuspensionResult{State: EndpointSuspensionPending}, nil
-		}
+	pendingWAF, err := p.withdrawWAFPolicy(ctx, owner, graph)
+	if err != nil {
 		return EndpointSuspensionResult{}, err
+	}
+	if pendingWAF {
+		return EndpointSuspensionResult{State: EndpointSuspensionPending}, nil
 	}
 	pending := EndpointSuspensionResult{State: EndpointSuspensionPending}
 	if route != nil {
@@ -121,6 +118,18 @@ func (p *RouteProvisioner) WithdrawHTTPPreview(ctx context.Context, owner Gatewa
 		return pending, ctx.Err()
 	}
 	return EndpointSuspensionResult{State: EndpointSuspended}, ctx.Err()
+}
+
+func (p *RouteProvisioner) withdrawWAFPolicy(ctx context.Context, owner GatewayOwner, graph HTTPPreviewRequests) (bool, error) {
+	err := p.verifyWAFPolicyInventory(ctx, graph)
+	var change *wafPolicyChange
+	if errors.As(err, &change) {
+		if err := p.reconcileWAFPolicy(ctx, owner, graph, change); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, err
 }
 
 func (p *RouteProvisioner) observeWithdrawalAbsence(ctx context.Context, owner GatewayOwner, roots RootRequests,
