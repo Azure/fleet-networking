@@ -42,9 +42,8 @@ func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
 			c, gateway, _, r, provider := httpControllerFixture(t)
-			gateway.Annotations = map[string]string{annotation: policyID}
-			if action == "add" {
-				delete(gateway.Annotations, annotation)
+			if action != "add" {
+				gateway.Annotations[annotation] = policyID
 			}
 			if err := c.Update(ctx, gateway); err != nil {
 				t.Fatal(err)

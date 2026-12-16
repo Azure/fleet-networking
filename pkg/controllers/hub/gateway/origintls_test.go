@@ -892,9 +892,7 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 				c, gateway, _, r, provider = httpControllerFixture(t)
 			}
 			if tt.waf {
-				gateway.Annotations = map[string]string{
-					"networking.fleet.azure.com/afd-waf-policy-id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf",
-				}
+				gateway.Annotations["networking.fleet.azure.com/afd-waf-policy-id"] = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
 				if err := c.Update(ctx, gateway); err != nil {
 					t.Fatal(err)
 				}

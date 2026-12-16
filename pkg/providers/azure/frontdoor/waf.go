@@ -38,8 +38,10 @@ func validateWAFPolicyID(id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := annotations.ParseGatewayConfig(map[string]string{annotations.AFDWAFPolicyIDAnnotation: id})
-	return err
+	if err := annotations.ValidateWAFPolicyID(id); err != nil {
+		return fmt.Errorf("annotation %q has invalid value %q: %w", annotations.AFDWAFPolicyIDAnnotation, id, err)
+	}
+	return nil
 }
 
 func securityPolicyRequest(roots RootRequests, policyID string) armcdn.SecurityPolicy {
