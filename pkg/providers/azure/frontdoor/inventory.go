@@ -136,6 +136,9 @@ func (p *RouteProvisioner) observeHTTPInventoryWithTopology(ctx context.Context,
 	if err := p.verifyUnsupportedInventory(ctx, graph); err != nil {
 		return nil, err
 	}
+	if err := p.verifyWAFPolicyInventory(ctx, graph); err != nil {
+		return nil, err
+	}
 	if ctx.Err() != nil {
 		return nil, &armReadError{ctx.Err()}
 	}

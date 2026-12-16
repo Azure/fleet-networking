@@ -18,7 +18,7 @@ import (
 
 func unsupportedInventorySteps() []backendStep {
 	steps := make([]backendStep, 0, 4)
-	for _, suffix := range []string{"/customDomains", "/ruleSets", "/securityPolicies", "/secrets"} {
+	for _, suffix := range []string{"/customDomains", "/ruleSets", "/secrets", "/securityPolicies"} {
 		steps = append(steps, backendStep{method: http.MethodGet, suffix: suffix, status: http.StatusOK,
 			body: map[string]interface{}{inventoryValueField: []interface{}{}}})
 	}

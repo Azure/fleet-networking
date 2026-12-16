@@ -222,7 +222,7 @@ func TestWAFRejectsForeignAndAmbiguousInventory(t *testing.T) {
 			if action == "duplicate" {
 				steps = withWAFInventory(steps, policy, policy)
 			}
-			at := len(steps) - 2
+			at := len(steps) - 1
 			if action == "nil record" {
 				steps[at].body = map[string]interface{}{inventoryValueField: []interface{}{nil}}
 			}
