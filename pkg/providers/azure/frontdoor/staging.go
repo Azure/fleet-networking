@@ -68,7 +68,7 @@ func (p *RouteProvisioner) StageDisabledGraph(ctx context.Context, owner Gateway
 					return DisabledGraphStagingResult{}, err
 				}
 				result.Diagnostic = change.Error()
-				return result, ctx.Err()
+				return result, nil
 			}
 			if errors.Is(err, errInventoryPending) {
 				result.Diagnostic = err.Error()

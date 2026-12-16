@@ -168,7 +168,7 @@ func (p *RouteProvisioner) reconcileHTTPInventoryChange(ctx context.Context, own
 		if err := p.reconcileWAFPolicy(ctx, owner, graph, wafChange); err != nil {
 			return HTTPPreviewProvisioningResult{}, err
 		}
-		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, ctx.Err()
+		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, nil
 	}
 	var change *originTopologyChange
 	if errors.As(err, &change) {

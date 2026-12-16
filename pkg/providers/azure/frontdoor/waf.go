@@ -142,7 +142,7 @@ func (p *RouteProvisioner) verifyWAFPolicyInventory(ctx context.Context, graph H
 // one bounded mutation. Submission is never evidence of deployed protection.
 func (p *RouteProvisioner) reconcileWAFPolicy(ctx context.Context, owner GatewayOwner, graph HTTPPreviewRequests, change *wafPolicyChange) error {
 	if change.pending {
-		return ctx.Err()
+		return nil
 	}
 	_, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
 	if err != nil {
@@ -171,7 +171,7 @@ func (p *RouteProvisioner) reconcileWAFPolicy(ctx context.Context, owner Gateway
 			securityPolicyRequest(graph.Roots, graph.WAFPolicyID), nil); err != nil {
 			return fmt.Errorf("create AFD WAF association: %w", err)
 		}
-		return ctx.Err()
+		return nil
 	}
 	if err != nil {
 		return &armReadError{fmt.Errorf("reobserve AFD WAF association: %w", err)}
@@ -194,5 +194,5 @@ func (p *RouteProvisioner) reconcileWAFPolicy(ctx context.Context, owner Gateway
 			return fmt.Errorf("replace AFD WAF association: %w", err)
 		}
 	}
-	return ctx.Err()
+	return nil
 }

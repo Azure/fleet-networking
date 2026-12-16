@@ -69,7 +69,7 @@ func (p *RouteProvisioner) WithdrawHTTPPreview(ctx context.Context, owner Gatewa
 			if err := p.reconcileWAFPolicy(ctx, owner, graph, change); err != nil {
 				return EndpointSuspensionResult{}, err
 			}
-			return EndpointSuspensionResult{State: EndpointSuspensionPending}, ctx.Err()
+			return EndpointSuspensionResult{State: EndpointSuspensionPending}, nil
 		}
 		return EndpointSuspensionResult{}, err
 	}
