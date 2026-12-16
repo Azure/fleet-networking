@@ -55,7 +55,7 @@ helm upgrade hub-net-controller-manager ./charts/hub-net-controller-manager/
 | image.pullPolicy | Image pullPolicy | `IfNotPresent` |
 | image.tag | The image tag to use | `v0.1.0` |
 | crdInstaller.enabled | Run the Fleet networking CRD installer as an init container. | `false` |
-| crdInstaller.installGatewayClasses | Also create Fleet GatewayClasses (currently only `azure-fleet-afd`); requires the installer and preinstalled Gateway API CRDs. | `false` |
+| crdInstaller.installGatewayClasses | Also create Fleet GatewayClasses (currently only `azure-fleet-afd`) when the installer is enabled; ignored otherwise. Requires preinstalled Gateway API CRDs. | `false` |
 | logVerbosity | Log level. Uses V logs (klog) | `2` |
 | leaderElectionNamespace | The namespace in which the leader election resource will be created. | `fleet-system` |
 | fleetSystemNamespace | The namespace that this Helm chart is installed on and reserved by fleet. | `fleet-system` |

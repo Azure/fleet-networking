@@ -363,22 +363,15 @@ func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
 		flags    []string
 		wantInit int
 		wantAFD  bool
-		wantErr  string
 	}{
 		{name: "default"},
 		{name: "Fleet CRDs only", flags: []string{helmSetFlag, enableInstaller}, wantInit: 1},
 		{name: "AFD class opt-in", flags: []string{helmSetFlag, enableInstaller + "," + installClasses}, wantInit: 1, wantAFD: true},
-		{name: "invalid opt-in", flags: []string{helmSetFlag, installClasses}, wantErr: "crdInstaller.installGatewayClasses requires crdInstaller.enabled=true"},
+		{name: "ignored opt-in when installer is disabled", flags: []string{helmSetFlag, installClasses}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			args := []string{"template", "hub-net", filepath.Join("..", "..", "charts", "hub-net-controller-manager")}
 			output, err := runHelm(t, append(args, tt.flags...)...)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(string(output), tt.wantErr) {
-					t.Fatalf("unexpected Helm result: %v\n%s", err, output)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, output)
 			}

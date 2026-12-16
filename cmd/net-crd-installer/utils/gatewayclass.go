@@ -49,7 +49,7 @@ func InstallAFDGatewayClass(ctx context.Context, c client.Client) error {
 		}
 
 		err := ensureAFDGatewayClass(ctx, c)
-		// Discovery may lag establishment, and multiple installer replicas may race to create the class.
+		// Discovery may lag establishment, and overlapping pods during a rollout may race to create the class.
 		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) || apierrors.IsAlreadyExists(err) {
 			return false, nil
 		}

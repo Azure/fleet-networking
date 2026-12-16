@@ -155,7 +155,7 @@ rules:
   - patch
   - update
   - watch
-{{- if eq .Values.crdInstaller.installGatewayClasses true }}
+{{- if and .Values.crdInstaller.enabled .Values.crdInstaller.installGatewayClasses }}
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gatewayclasses"]
   resourceNames: ["azure-fleet-afd"]
