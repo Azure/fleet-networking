@@ -60,7 +60,7 @@ func (p *RouteProvisioner) StageDisabledGraph(ctx context.Context, owner Gateway
 	if route.State == DisabledRouteObserved &&
 		(route.Backends.State == PrivateBackendsConfigured || route.Backends.State == PrivateBackendsConverged) {
 		// Later collection reads must prove both membership and managed convergence.
-		stale, err := p.observeSupportedInventory(ctx, owner, model, graph)
+		extraOrigins, err := p.verifyInventoryAndFindExtraOrigins(ctx, owner, model, graph)
 		if err != nil {
 			var change *wafPolicyChange
 			if errors.As(err, &change) {
@@ -76,12 +76,12 @@ func (p *RouteProvisioner) StageDisabledGraph(ctx context.Context, owner Gateway
 			}
 			return DisabledGraphStagingResult{}, err
 		}
-		if len(stale) != 0 {
+		if len(extraOrigins) != 0 {
 			// All inventory must pass before cleanup; submissions/404s are not absence.
-			if err := p.pruneStaleOrigin(ctx, owner, graph, stale); err != nil {
+			if err := p.pruneStaleOrigin(ctx, owner, graph, extraOrigins); err != nil {
 				return DisabledGraphStagingResult{}, err
 			}
-			result.StaleOriginsPending = len(stale)
+			result.StaleOriginsPending = len(extraOrigins)
 			return result, nil
 		}
 		result.InventoryVerified = true
