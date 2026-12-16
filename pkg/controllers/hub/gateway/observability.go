@@ -41,8 +41,7 @@ const (
 	graphSuspendDenied            = "suspend_denied"
 	graphReconcileHTTP            = "reconcile_http"
 	graphSuspendInvalid           = "suspend_invalid"
-	graphSuspendUncertainTLS      = "suspend_uncertain_tls"
-	graphSuspendUncertainWAF      = "suspend_uncertain_waf"
+	graphSuspendChangedProtection = "suspend_changed_protection"
 	afdRequestTimedOut            = "request timed out"
 )
 

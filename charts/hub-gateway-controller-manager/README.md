@@ -363,9 +363,11 @@ seam and is never injected alongside the complete provisioner.
 
 Both use only fixed `operation` and `outcome` labels:
 
-- `operation="reconcile_http|suspend_empty|suspend_denied|suspend_invalid"` distinguishes
+- `operation="reconcile_http|suspend_empty|suspend_denied|suspend_invalid|suspend_changed_protection"` distinguishes
   complete HTTP reconciliation and confirmed empty, denied or unprogrammable
-  intent suspension. `stage_disabled_graph` is retained for the disabled-only seam.
+  intent suspension, plus confirmed TLS/WAF protection-intent changes.
+  `suspend_changed_protection` replaces the separate `suspend_uncertain_tls`
+  and `suspend_uncertain_waf` labels. `stage_disabled_graph` is retained for the disabled-only seam.
 - `outcome="success|error|throttled|ownership_conflict"` classifies the final
   returned error, including wrapped Azure 429/ownership errors.
 

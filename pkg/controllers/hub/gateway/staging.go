@@ -152,12 +152,8 @@ func (r *Reconciler) suspendChangedProtection(ctx context.Context, expected *gat
 	}
 	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
-	operation := graphSuspendUncertainTLS
-	if hasWAFAnnotation {
-		operation = graphSuspendUncertainWAF
-	}
-	r.recordGraphOperation(current, operation, time.Since(start), suspendErr)
-	logGatewayProtectionSuspension(ctx, operation, suspension, cause, suspendErr)
+	r.recordGraphOperation(current, graphSuspendChangedProtection, time.Since(start), suspendErr)
+	logGatewayProtectionSuspension(ctx, graphSuspendChangedProtection, suspension, cause, suspendErr)
 	staging := &gatewayStaging{uid: current.UID, generation: current.Generation, invalid: true, suspension: &suspension, err: suspendErr}
 	return staging, errors.Join(cause, suspendErr)
 }

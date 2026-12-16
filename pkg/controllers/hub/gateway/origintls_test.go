@@ -1003,7 +1003,7 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, true)
 			logs.Reset()
-			beforeSuspension := graphMetricSamples(t, testTLSSuspensionOperation, "")
+			beforeSuspension := graphMetricSamples(t, testProtectionSuspensionOperation, "")
 			changed, patches := false, 0
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -1053,7 +1053,7 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			if got := strings.Count(logs.String(), "AFD safety suspension progress"); got != wantWithdrawals {
 				t.Fatalf("safety suspension logging missed or duplicated an authorized attempt: got=%d want=%d\n%s", got, wantWithdrawals, logs)
 			}
-			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testTLSSuspensionOperation, ""), float64(wantWithdrawals))
+			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testProtectionSuspensionOperation, ""), float64(wantWithdrawals))
 			if tt.conflict && patches != 2 {
 				t.Fatalf("status conflict did not exercise a retry: patches=%d", patches)
 			}

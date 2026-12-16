@@ -61,14 +61,14 @@ func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before := graphMetricSamples(t, testWAFSuspensionOperation, "")
+			before := graphMetricSamples(t, testProtectionSuspensionOperation, "")
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
 			if !errors.Is(err, errProvisioningIntentChanged) || provider.calls != 1 || provider.withdrawals != 1 {
 				t.Fatalf("annotation-only WAF change reused stale protection: err=%v calls=%d withdrawals=%d",
 					err, provider.calls, provider.withdrawals)
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, false)
-			assertGraphMetricDelta(t, before, graphMetricSamples(t, testWAFSuspensionOperation, ""), 1)
+			assertGraphMetricDelta(t, before, graphMetricSamples(t, testProtectionSuspensionOperation, ""), 1)
 		})
 	}
 }
