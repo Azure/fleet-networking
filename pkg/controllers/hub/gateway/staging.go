@@ -114,13 +114,17 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 // intent change and cleanup ownership before suspending a TLS/WAF endpoint.
 func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.Gateway,
 	model gatewaymodel.GlobalGateway, cause error) (*gatewayStaging, error) {
-	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
-	// not just the supported single-listener shape.
-	_, requiresWAF := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
-	if !errors.Is(cause, errProvisioningIntentChanged) || r.HTTPProvisioner == nil ||
-		(!requiresWAF && model.WAFPolicyID == "" && !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
-			return listener.Protocol == gatewayv1.HTTPSProtocolType
-		})) {
+	if r.HTTPProvisioner == nil || !errors.Is(cause, errProvisioningIntentChanged) {
+		return nil, cause
+	}
+
+	_, hasWAFAnnotation := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	requiresWAF := hasWAFAnnotation || model.WAFPolicyID != ""
+	// Invalid/mixed intent can leave HTTPS serving; check every listener.
+	requiresTLS := slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+		return listener.Protocol == gatewayv1.HTTPSProtocolType
+	})
+	if !requiresTLS && !requiresWAF {
 		return nil, cause
 	}
 	hubUID, err := r.provisioningHubUID(ctx)
@@ -149,7 +153,7 @@ func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.
 	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
 	operation := graphSuspendUncertainTLS
-	if requiresWAF {
+	if hasWAFAnnotation {
 		operation = graphSuspendUncertainWAF
 	}
 	r.recordGraphOperation(current, operation, time.Since(start), suspendErr)
