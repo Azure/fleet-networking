@@ -118,15 +118,6 @@ func (r *Reconciler) suspendChangedProtection(ctx context.Context, expected *gat
 		return nil, cause
 	}
 
-	_, hasWAFAnnotation := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
-	requiresWAF := hasWAFAnnotation || model.WAFPolicyID != ""
-	// Invalid/mixed intent can leave HTTPS serving; check every listener.
-	requiresTLS := slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
-		return listener.Protocol == gatewayv1.HTTPSProtocolType
-	})
-	if !requiresTLS && !requiresWAF {
-		return nil, cause
-	}
 	hubUID, err := r.provisioningHubUID(ctx)
 	if err != nil {
 		return nil, errors.Join(cause, err)
@@ -136,6 +127,16 @@ func (r *Reconciler) suspendChangedProtection(ctx context.Context, expected *gat
 		return nil, errors.Join(cause, err)
 	}
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
+		return nil, cause
+	}
+	_, hadWAFAnnotation := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	_, hasWAFAnnotation := current.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	requiresWAF := hadWAFAnnotation || hasWAFAnnotation || model.WAFPolicyID != ""
+	// Invalid/mixed intent can leave HTTPS serving; check every listener.
+	requiresTLS := slices.ContainsFunc(current.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+		return listener.Protocol == gatewayv1.HTTPSProtocolType
+	})
+	if !requiresTLS && !requiresWAF {
 		return nil, cause
 	}
 	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class)

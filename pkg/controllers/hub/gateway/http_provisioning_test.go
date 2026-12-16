@@ -38,11 +38,14 @@ const httpPreviewHostname = "observed.azurefd.net"
 func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 	const annotation = "networking.fleet.azure.com/afd-waf-policy-id"
 	const policyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
-	for _, removing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("removing=%t", removing), func(t *testing.T) {
+	for _, action := range []string{"add", "replace", "remove"} {
+		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
 			c, gateway, _, r, provider := httpControllerFixture(t)
 			gateway.Annotations = map[string]string{annotation: policyID}
+			if action == "add" {
+				delete(gateway.Annotations, annotation)
+			}
 			if err := c.Update(ctx, gateway); err != nil {
 				t.Fatal(err)
 			}
@@ -52,9 +55,15 @@ func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 				if err := c.Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
 					t.Fatal(err)
 				}
-				if removing {
+				switch action {
+				case "add":
+					if current.Annotations == nil {
+						current.Annotations = make(map[string]string)
+					}
+					current.Annotations[annotation] = policyID
+				case "remove":
 					delete(current.Annotations, annotation)
-				} else {
+				case "replace":
 					current.Annotations[annotation] = policyID + "-replacement"
 				}
 				if err := c.Update(ctx, &current); err != nil {
