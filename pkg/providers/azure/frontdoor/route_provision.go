@@ -50,31 +50,11 @@ type RouteProvisioner struct {
 
 // NewRouteProvisioner constructs scope-bound SDK clients without Azure requests.
 func NewRouteProvisioner(scope ResourceScope, credential azcore.TokenCredential, options *arm.ClientOptions) (*RouteProvisioner, error) {
-	backends, err := NewBackendProvisioner(scope, credential, options)
+	provider, err := NewGatewayProvider(scope.SubscriptionID, credential, options)
 	if err != nil {
 		return nil, err
 	}
-	routes, err := armcdn.NewRoutesClient(scope.SubscriptionID, credential, options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize AFD routes client: %w", err)
-	}
-	domains, err := armcdn.NewAFDCustomDomainsClient(scope.SubscriptionID, credential, options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize AFD custom-domain inventory client: %w", err)
-	}
-	ruleSets, err := armcdn.NewRuleSetsClient(scope.SubscriptionID, credential, options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize AFD rule-set inventory client: %w", err)
-	}
-	policies, err := armcdn.NewSecurityPoliciesClient(scope.SubscriptionID, credential, options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize AFD security-policy inventory client: %w", err)
-	}
-	secrets, err := armcdn.NewSecretsClient(scope.SubscriptionID, credential, options)
-	if err != nil {
-		return nil, fmt.Errorf("initialize AFD secret inventory client: %w", err)
-	}
-	return &RouteProvisioner{backends: backends, routes: routes, domains: domains, ruleSets: ruleSets, policies: policies, secrets: secrets}, nil
+	return provider.provisioner(scope.ResourceGroup), nil
 }
 
 // EnsureDisabledRoute shares one deadline and submits at most one backend or route write.

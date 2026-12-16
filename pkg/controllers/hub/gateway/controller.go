@@ -29,7 +29,6 @@ import (
 	gatewayv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
-	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewayresolver"
@@ -38,6 +37,7 @@ import (
 
 // Reconciler maintains the supported private HTTP Gateway graph and observed status.
 type Reconciler struct {
+	SubscriptionID  string
 	Client          client.Client
 	APIReader       client.Reader
 	ProfileCleanup  ProfileCleaner
@@ -206,15 +206,16 @@ func resolveGateway(ctx context.Context, reader client.Reader, gateway *gatewayv
 	secure := isHTTPSGateway(gateway)
 	var candidate *gatewaymodel.GlobalGateway
 	accepted := gatewayAcceptance(gateway, class)
-	config, configErr := annotations.ParseGatewayConfig(gateway.Annotations)
-	if configErr != nil {
-		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), configErr.Error()
-	}
+	config, configErr := resolveGatewayConfig(gateway)
 	model := gatewaymodel.GlobalGateway{Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
 	if configErr == nil {
+		model.ResourceGroup = config.ResourceGroup
 		model.WAFPolicyID = config.WAFPolicyID
 	}
 	resolveListeners(gateway, &model, &accepted)
+	if configErr != nil {
+		accepted.Status, accepted.Reason, accepted.Message = metav1.ConditionFalse, string(gatewayv1.GatewayReasonInvalidParameters), configErr.Error()
+	}
 	pending := "Awaiting observed AFD private HTTP graph convergence"
 	if accepted.Status == metav1.ConditionTrue {
 		var routes gatewayv1.HTTPRouteList

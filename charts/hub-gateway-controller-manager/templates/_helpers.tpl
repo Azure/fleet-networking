@@ -43,7 +43,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- $_ := required "image.repository must select an explicitly built/published image" (.Values.image.repository | trim) -}}
 {{- $_ := required "image.tag must select an explicitly built/published image" (.Values.image.tag | trim) -}}
 {{- if .Values.afd.enabled -}}
-{{- $_ := required "afd.resourceGroup is required when AFD is enabled" (.Values.afd.resourceGroup | trim) -}}
 {{- $_ := required "afd.cloudConfigSecret.name is required when AFD is enabled" (.Values.afd.cloudConfigSecret.name | trim) -}}
 {{- $_ := required "afd.cloudConfigSecret.key is required when AFD is enabled" (.Values.afd.cloudConfigSecret.key | trim) -}}
 {{- end -}}

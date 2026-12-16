@@ -27,9 +27,9 @@
     },
     "afd": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
-        "resourceGroup": {"type": "string"},
         "cloudConfigSecret": {
           "type": "object",
           "properties": {

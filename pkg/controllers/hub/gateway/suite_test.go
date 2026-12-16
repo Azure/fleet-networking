@@ -126,7 +126,7 @@ var _ = BeforeSuite(func() {
 	}
 	Expect((&gatewayclass.Reconciler{Client: manager.GetClient()}).SetupWithManager(manager)).To(Succeed())
 	Expect((&Reconciler{
-		Client: manager.GetClient(), APIReader: manager.GetAPIReader(),
+		Client: manager.GetClient(), APIReader: manager.GetAPIReader(), SubscriptionID: testSubscriptionID,
 		OriginObserver: integrationProvider, ProfileCleanup: integrationProvider,
 		HTTPProvisioner: integrationProvider, Recorder: integrationRecorder,
 	}).SetupWithManager(manager)).To(Succeed())

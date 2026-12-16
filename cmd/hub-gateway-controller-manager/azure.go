@@ -17,9 +17,10 @@ import (
 )
 
 type afdProviders struct {
-	cleanup     gateway.ProfileCleaner
-	observer    gateway.OriginObserver
-	provisioner gateway.HTTPPreviewProvisioner
+	subscriptionID string
+	cleanup        gateway.ProfileCleaner
+	observer       gateway.OriginObserver
+	provisioner    gateway.HTTPPreviewProvisioner
 }
 
 func (p afdProviders) validate() error {
@@ -35,7 +36,7 @@ func (p afdProviders) validate() error {
 	return nil
 }
 
-func initAzureProviders(cloudConfig *azure.CloudConfig, resourceGroup string) (afdProviders, error) {
+func initAzureProviders(cloudConfig *azure.CloudConfig) (afdProviders, error) {
 	if cloudConfig == nil {
 		return afdProviders{}, fmt.Errorf("Azure cloud configuration is required")
 	}
@@ -57,20 +58,9 @@ func initAzureProviders(cloudConfig *azure.CloudConfig, resourceGroup string) (a
 		options.ClientOptions.PerCallPolicies = append(options.ClientOptions.PerCallPolicies, rateLimitPolicy)
 	}
 	// Reuse hub auth, cloud/user-agent, retry and throttling policy; construction performs no ARM operation.
-	scope := frontdoor.ResourceScope{
-		SubscriptionID: cloudConfig.SubscriptionID, ResourceGroup: resourceGroup,
-	}
-	cleanup, err := frontdoor.NewProfileCleanup(scope, authProvider.GetAzIdentity(), options)
+	provider, err := frontdoor.NewGatewayProvider(cloudConfig.SubscriptionID, authProvider.GetAzIdentity(), options)
 	if err != nil {
 		return afdProviders{}, err
 	}
-	observer, err := frontdoor.NewOriginObserver(scope, authProvider.GetAzIdentity(), options)
-	if err != nil {
-		return afdProviders{}, err
-	}
-	provisioner, err := frontdoor.NewRouteProvisioner(scope, authProvider.GetAzIdentity(), options)
-	if err != nil {
-		return afdProviders{}, err
-	}
-	return afdProviders{cleanup: cleanup, observer: observer, provisioner: provisioner}, nil
+	return afdProviders{subscriptionID: cloudConfig.SubscriptionID, cleanup: provider, observer: provider, provisioner: provider}, nil
 }

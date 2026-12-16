@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
@@ -28,12 +29,31 @@ import (
 )
 
 const (
+	testSubscriptionID        = "00000000-0000-0000-0000-111111111111"
+	testGatewayGroup          = "gateway-rg"
 	ownershipForeignFinalizer = "foreign.example/cleanup"
 	ownershipHubUID           = "trusted-hub"
 	ownershipGatewayResource  = "gateways"
 	ownershipExportNamespace  = "fleet-member-member-0"
 	ownershipAccessLabel      = "test-ingress"
 )
+
+func testBinding(t *testing.T, gateway *gatewayv1.Gateway, hub string) metav1.Condition {
+	t.Helper()
+	condition, err := makeScopeCondition(gateway, testSubscriptionID, hub, testGatewayGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return condition
+}
+
+func bindTestGateway(t *testing.T, c client.Client, gateway *gatewayv1.Gateway, hub string) {
+	t.Helper()
+	meta.SetStatusCondition(&gateway.Status.Conditions, testBinding(t, gateway, hub))
+	if err := c.Status().Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type ownershipReader struct {
 	client.Reader
@@ -77,8 +97,12 @@ func TestPrepareProvisioningPersistsObservedOwnership(t *testing.T) {
 	c, gateway, route, _ := gatewayFixture(t, 1)
 	addObservationHub(t, c)
 	gateway.Finalizers = []string{ownershipForeignFinalizer}
-	gateway.Annotations = map[string]string{"foreign.example/config": "preserve"}
+	gateway.Annotations["foreign.example/config"] = "preserve"
 	if err := c.Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{Type: "Other", Status: metav1.ConditionTrue, Reason: "Preserved"})
+	if err := c.Status().Update(context.Background(), gateway); err != nil {
 		t.Fatal(err)
 	}
 	model := ownershipModel(t, c, gateway)
@@ -89,7 +113,7 @@ func TestPrepareProvisioningPersistsObservedOwnership(t *testing.T) {
 	if err := c.Create(context.Background(), unrelated); err != nil {
 		t.Fatal(err)
 	}
-	patches := 0
+	patches, bindings := 0, 0
 	writesOnly := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			t.Fatal("ownership preparation used cached Get")
@@ -100,13 +124,23 @@ func TestPrepareProvisioningPersistsObservedOwnership(t *testing.T) {
 			return nil
 		},
 		Patch: func(ctx context.Context, cl client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if bindings != 1 {
+				t.Fatal("finalizer write preceded successful status binding")
+			}
 			patches++
 			return cl.Patch(ctx, object, patch, opts...)
 		},
+		SubResourcePatch: func(ctx context.Context, cl client.Client, resource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := cl.SubResource(resource).Patch(ctx, obj, patch, opts...); err != nil {
+				return err
+			}
+			bindings++
+			return nil
+		},
 	})
 	cleaner := &fakeProfileCleaner{}
-	r := &Reconciler{Client: writesOnly, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: cleaner}
-	want := frontdoor.GatewayOwner{HubUID: ownershipHubUID, Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writesOnly, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: cleaner}
+	want := frontdoor.GatewayOwner{ResourceGroup: testGatewayGroup, HubUID: ownershipHubUID, Namespace: gateway.Namespace, Name: gateway.Name, UID: string(gateway.UID)}
 	for i := 0; i < 2; i++ {
 		got, err := r.prepareProvisioning(context.Background(), gateway, model)
 		if err != nil || got != want {
@@ -117,7 +151,17 @@ func TestPrepareProvisioningPersistsObservedOwnership(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(gateway), &current); err != nil {
 		t.Fatal(err)
 	}
-	if patches != 1 || len(current.Finalizers) != 2 || !controllerutil.ContainsFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer) ||
+	expected := testBinding(t, gateway, ownershipHubUID)
+	bound := meta.FindStatusCondition(current.Status.Conditions, expected.Type)
+	if bound == nil {
+		t.Fatal("ownership returned without a persisted binding")
+	}
+	expected.LastTransitionTime = bound.LastTransitionTime
+	if !reflect.DeepEqual(*bound, expected) {
+		t.Fatalf("unexpected binding: %#v; want %#v", *bound, expected)
+	}
+	meta.RemoveStatusCondition(&current.Status.Conditions, expected.Type)
+	if patches != 1 || bindings != 1 || len(current.Finalizers) != 2 || !controllerutil.ContainsFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer) ||
 		current.Annotations["foreign.example/config"] != "preserve" || len(cleaner.owners) != 0 ||
 		!reflect.DeepEqual(current.Status, gateway.Status) {
 		t.Fatalf("ownership preparation lost metadata, changed status or invoked Azure: %#v, patches=%d", current, patches)
@@ -130,7 +174,7 @@ func TestPrepareProvisioningConflictAndPatchFailure(t *testing.T) {
 		addObservationHub(t, c)
 		model := ownershipModel(t, c, gateway)
 		conflict := &cleanupConflictClient{Client: c}
-		r := &Reconciler{Client: conflict, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
+		r := &Reconciler{SubscriptionID: testSubscriptionID, Client: conflict, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
 		if fail {
 			r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
@@ -214,7 +258,7 @@ func TestPrepareProvisioningRejectsChangedIntent(t *testing.T) {
 			if err := tt.change(c, gateway, route); err != nil {
 				t.Fatal(err)
 			}
-			r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
 			got, err := r.prepareProvisioning(context.Background(), gateway, model)
 			if err == nil || got != (frontdoor.GatewayOwner{}) {
 				t.Fatalf("changed intent returned prepared ownership: %#v, %v", got, err)
@@ -244,7 +288,7 @@ func TestPrepareProvisioningRechecksAfterPatch(t *testing.T) {
 			defer cancel()
 			patched := false
 			readFailure := errors.New("uncached read failed")
-			r := &Reconciler{ProfileCleanup: &fakeProfileCleaner{}}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, ProfileCleanup: &fakeProfileCleaner{}}
 			r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				Patch: func(ctx context.Context, cl client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if err := cl.Patch(ctx, object, patch, opts...); err != nil {
@@ -317,7 +361,7 @@ func TestPrepareProvisioningStopsRetryOnDependencyChange(t *testing.T) {
 				object.GetName(), errors.New("intent changed during metadata conflict"))
 		},
 	})
-	r := &Reconciler{Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
+	r := &Reconciler{SubscriptionID: testSubscriptionID, Client: writer, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
 	got, err := r.prepareProvisioning(context.Background(), gateway, model)
 	if !errors.Is(err, errProvisioningIntentChanged) || got != (frontdoor.GatewayOwner{}) || patches != 1 {
 		t.Fatalf("metadata retry ignored withdrawn intent: %#v, %v, patches=%d", got, err, patches)
@@ -339,7 +383,7 @@ func TestPrepareProvisioningMissingPrerequisites(t *testing.T) {
 				addObservationHub(t, c)
 			}
 			model := ownershipModel(t, c, gateway)
-			r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			switch kind {
@@ -407,7 +451,7 @@ func TestPrepareProvisioningRechecksCrossNamespaceAttachment(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := &Reconciler{Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
+			r := &Reconciler{SubscriptionID: testSubscriptionID, Client: c, APIReader: ownershipReader{Reader: c, t: t}, ProfileCleanup: &fakeProfileCleaner{}}
 			got, err := r.prepareProvisioning(ctx, gateway, model)
 			if change == "authorized" {
 				if err != nil || got.UID != string(gateway.UID) {
