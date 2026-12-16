@@ -91,7 +91,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	owner, err := r.prepareProvisioning(ctx, gateway, *model)
 	if err != nil {
 		// Preparation revalidates intent after resolution, before the provider runs.
-		suspended, suspendErr := r.suspendChangedTLS(ctx, gateway, *model, err)
+		suspended, suspendErr := r.suspendChangedProtection(ctx, gateway, *model, err)
 		if suspended != nil {
 			return suspended, suspendErr
 		}
@@ -112,7 +112,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 
 // Failed observations authorize retries, not withdrawal. Revalidate a confirmed
 // intent change and cleanup ownership before suspending a TLS/WAF endpoint.
-func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.Gateway,
+func (r *Reconciler) suspendChangedProtection(ctx context.Context, expected *gatewayv1.Gateway,
 	model gatewaymodel.GlobalGateway, cause error) (*gatewayStaging, error) {
 	if r.HTTPProvisioner == nil || !errors.Is(cause, errProvisioningIntentChanged) {
 		return nil, cause

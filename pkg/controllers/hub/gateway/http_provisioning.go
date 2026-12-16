@@ -99,7 +99,7 @@ func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *ga
 		return false, cause
 	}
 	// Provider success does not turn a later Kubernetes read failure into revocation.
-	suspended, err := r.suspendChangedTLS(ctx, gateway, staging.model, cause)
+	suspended, err := r.suspendChangedProtection(ctx, gateway, staging.model, cause)
 	return gatewayIsolationObserved(suspended), err
 }
 

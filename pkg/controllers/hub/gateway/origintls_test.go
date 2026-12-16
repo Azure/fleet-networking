@@ -1096,7 +1096,7 @@ func TestChangedTLSRequiresSuccessfulCurrentIntentReads(t *testing.T) {
 					return cl.List(ctx, list, opts...)
 				},
 			})
-			staging, err := r.suspendChangedTLS(ctx, gateway, provider.model, errProvisioningIntentChanged)
+			staging, err := r.suspendChangedProtection(ctx, gateway, provider.model, errProvisioningIntentChanged)
 			if staging != nil || provider.withdrawals != 0 || !errors.Is(err, errProvisioningIntentChanged) ||
 				(dependency != "recovered intent" && !errors.Is(err, failure)) {
 				t.Fatalf("changed intent bypassed current reads or recovery: staging=%+v err=%v withdrawals=%d", staging, err, provider.withdrawals)
