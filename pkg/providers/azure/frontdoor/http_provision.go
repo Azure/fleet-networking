@@ -203,7 +203,7 @@ func (p *RouteProvisioner) suspendUnverifiedProtection(ctx context.Context, owne
 
 func httpInventoryProgress(ctx context.Context, err error, requiresProtection bool, endpointState armcdn.EnabledState) (HTTPPreviewProvisioningResult, error) {
 	if errors.Is(err, errInventoryPending) {
-		// Pending inventory cannot prove excluded-origin absence for active TLS.
+		// Pending inventory cannot verify the complete graph for active TLS/WAF.
 		if requiresProtection && endpointState == armcdn.EnabledStateEnabled {
 			return HTTPPreviewProvisioningResult{}, err
 		}

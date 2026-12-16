@@ -95,7 +95,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 	}
 }
 
-func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *gatewayv1.Gateway,
+func (r *Reconciler) suspendPostProvisioningProtection(ctx context.Context, gateway *gatewayv1.Gateway,
 	staging *gatewayStaging, cause error) (bool, error) {
 	if cause == nil || staging == nil || staging.err != nil || staging.http == nil ||
 		staging.http.State != frontdoor.HTTPPreviewProgrammed {
