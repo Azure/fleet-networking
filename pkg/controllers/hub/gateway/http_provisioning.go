@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
@@ -36,7 +37,8 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		// Unprotected HTTP discards stale results. TLS/WAF intent changes also
 		// request guarded suspension because protection may have been revoked.
 		wasProtected := isHTTPSModel(staging.model) || staging.model.WAFPolicyID != ""
-		requestsWAF := model != nil && model.WAFPolicyID != ""
+		_, hasWAFAnnotation := gateway.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+		requestsWAF := hasWAFAnnotation || (model != nil && model.WAFPolicyID != "")
 		wasProgrammed := staging.err == nil &&
 			staging.http.State == frontdoor.HTTPPreviewProgrammed
 		if wasProgrammed && (wasProtected || requestsWAF) {

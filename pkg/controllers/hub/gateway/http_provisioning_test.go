@@ -38,11 +38,11 @@ const httpPreviewHostname = "observed.azurefd.net"
 func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 	const annotation = "networking.fleet.azure.com/afd-waf-policy-id"
 	const policyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
-	for _, action := range []string{"add", "replace", "remove"} {
+	for _, action := range []string{"add", "add empty", "add malformed", "replace", "remove"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
 			c, gateway, _, r, provider := httpControllerFixture(t)
-			if action != "add" {
+			if action == "replace" || action == "remove" {
 				gateway.Annotations[annotation] = policyID
 			}
 			if err := c.Update(ctx, gateway); err != nil {
@@ -55,11 +55,16 @@ func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch action {
-				case "add":
+				case "add", "add empty", "add malformed":
 					if current.Annotations == nil {
 						current.Annotations = make(map[string]string)
 					}
 					current.Annotations[annotation] = policyID
+					if action == "add empty" {
+						current.Annotations[annotation] = ""
+					} else if action == "add malformed" {
+						current.Annotations[annotation] = "invalid-policy-id"
+					}
 				case "remove":
 					delete(current.Annotations, annotation)
 				case "replace":
