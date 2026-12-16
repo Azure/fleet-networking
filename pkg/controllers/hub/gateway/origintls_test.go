@@ -1050,7 +1050,7 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			if wantWithdrawals != 0 && provider.owner.ResourceGroup != testGatewayGroup {
 				t.Fatalf("withdrawal resource group = %q, want recorded group %q", provider.owner.ResourceGroup, testGatewayGroup)
 			}
-			if got := strings.Count(logs.String(), "AFD TLS safety suspension progress"); got != wantWithdrawals {
+			if got := strings.Count(logs.String(), "AFD safety suspension progress"); got != wantWithdrawals {
 				t.Fatalf("safety suspension logging missed or duplicated an authorized attempt: got=%d want=%d\n%s", got, wantWithdrawals, logs)
 			}
 			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testTLSSuspensionOperation, ""), float64(wantWithdrawals))

@@ -109,11 +109,7 @@ func logGatewayStaging(ctx context.Context, staging *gatewayStaging, err error) 
 
 func logGatewayProtectionSuspension(ctx context.Context, operation string, result frontdoor.EndpointSuspensionResult, cause, err error) {
 	logGatewayOperationFailure(ctx, operation, err)
-	message := "AFD TLS safety suspension progress"
-	if operation == graphSuspendUncertainWAF {
-		message = "AFD WAF safety suspension progress"
-	}
-	klog.FromContext(ctx).V(2).Info(message, "state", result.State,
+	klog.FromContext(ctx).V(2).Info("AFD safety suspension progress", "operation", operation, "state", result.State,
 		"cause", afdFailureCause(cause), "failed", err != nil)
 }
 
