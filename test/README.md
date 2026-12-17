@@ -609,35 +609,47 @@ candidate images, CRD-first setup and
 explicit live-scope approval. The policy CRD and TLS capability are hub-only;
 members serve HTTPS with ordinary ServiceExports. The scenario checks both TLS
 hops, real probes, both-member delivery, operator hub-policy deletion, sustained
-withdrawal, no HTTP fallback and cleanup. HTTPS setup also creates a dedicated
-run-owned Premium WAF policy in Enabled/Prevention mode, with no managed rules
+withdrawal, no HTTP fallback and cleanup. HTTPS setup also creates two dedicated
+run-owned Premium WAF policies in Enabled/Prevention mode, with no managed rules
 and one custom rule blocking request URIs containing `/fleet-waf-block`.
 The HTTPS Gateway references its derived `AFD_WAF_POLICY_ID`; no manual WAF
 creation or policy-ID input is needed. The complete enabled-graph check verifies
 the exact association on the default endpoint domain and `/*`.
+
+After initial attachment, the test updates the attached policy's rule through
+the test caller, without changing Gateway spec or annotations. The policy must
+then block `/fleet-waf-updated` while the previously blocked `/fleet-waf-block`
+reaches the private application. Next, the test switches the Gateway annotation
+to the second policy (`${AFD_WAF_POLICY_ID}replacement`), whose original rule
+remains unchanged. Independent ARM graph verification must observe that exact
+policy reference, the original path must become blocked again, and the updated
+path must reach the application. The original policy must be detached, and the
+AFD hostname must remain unchanged across both phases. Each transition repeats
+the one-minute allowed/blocked stability proof and records report entries.
 
 The test requires ordinary HTTPS requests to reach both private members and
 root-level/nested matching requests to return the exact custom HTTP 403 marker
 with Azure edge evidence. Both checks must hold continuously for one minute;
 generic 403s, origin responses, network failures and edge outages cannot prove
 WAF enforcement. Controller-driven Gateway/profile cleanup must leave the
-test WAF present and detached. Shared harness cleanup then verifies run
+test WAF policies present and detached. Shared harness cleanup then verifies run
 ownership, exact policy identity and absence of associations before deleting
-only that WAF, and waits for absence. A failed test uses the same guarded
+only those two WAF policies, and waits for absence. A failed test uses the same guarded
 harness cleanup; unrelated WAF policies and the shared resource group are
 never deleted. HTTP-only setup/proof is unchanged.
 
 Approve WAF creation, association, scoped RBAC and deletion as part of the live
 E2E scope; WAF can incur charges. The setup caller needs WAF lifecycle and
 role-assignment permissions. Setup grants hub
-Network Contributor **on this test WAF resource only**, in addition to the
+Network Contributor **on each of these two test WAF resources only**, in addition to the
 existing AFD profile permissions. This test-only grant is removed during
 shared cleanup. Setup applies the fixture directly to the deterministic run-scoped
-policy ID; repeated setup restores its test configuration. The helper relies on
+policy IDs; repeated setup restores their test configuration. The helper relies on
 the shared cleanup's existing run-ownership checks rather than duplicating them.
 The controller still never creates, edits or deletes WAF policy
-definitions. The revised lifecycle is compiled
-offline, not live-verified; historical member-policy proof is not its validation.
+definitions. The new live-rule-update and policy-switch phases are validated
+offline only until a separately authorized live run proves them; the prior
+initial-attachment E2E result does not cover these phases.
 
 #### Installed-controller private HTTP proof (prepared, not live-verified)
 

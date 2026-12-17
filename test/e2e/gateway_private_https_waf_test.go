@@ -9,6 +9,7 @@ package e2e
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 	"k8s.io/utils/ptr"
 
@@ -23,10 +25,36 @@ import (
 )
 
 const (
-	privateHTTPSWAFAPIVersion = "2022-05-01"
-	privateHTTPSWAFBlockPath  = "/fleet-waf-block"
-	privateHTTPSWAFBlockBody  = "fleet-networking-e2e-waf-block"
+	privateHTTPSWAFAPIVersion  = "2022-05-01"
+	privateHTTPSWAFBlockPath   = "/fleet-waf-block"
+	privateHTTPSWAFBlockBody   = "fleet-networking-e2e-waf-block"
+	privateHTTPSWAFUpdatedPath = "/fleet-waf-updated"
 )
+
+//go:embed fixtures/waf-policy.json
+var privateHTTPSWAFPolicyFixture string
+
+func updatePrivateHTTPSWAFRule(ctx context.Context, resources *armresources.Client, id, run string) error {
+	if err := verifyPrivateHTTPSWAFPolicy(ctx, resources, id, run, false); err != nil {
+		return err
+	}
+	var policy armresources.GenericResource
+	fixture := strings.ReplaceAll(privateHTTPSWAFPolicyFixture, privateHTTPSWAFBlockPath, privateHTTPSWAFUpdatedPath)
+	if err := json.Unmarshal([]byte(fixture), &policy); err != nil {
+		return fmt.Errorf("decode WAF update fixture: %w", err)
+	}
+	policy.Tags = map[string]*string{"source": ptr.To("fleet-networking"), "fleet-e2e-run": ptr.To(run)}
+	updateCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	poller, err := resources.BeginCreateOrUpdateByID(updateCtx, id, privateHTTPSWAFAPIVersion, policy, nil)
+	if err != nil {
+		return fmt.Errorf("update attached test WAF rule: %w", err)
+	}
+	if _, err := poller.PollUntilDone(updateCtx, &runtime.PollUntilDoneOptions{Frequency: privateHTTPConvergencePoll}); err != nil {
+		return fmt.Errorf("wait for attached test WAF rule update: %w", err)
+	}
+	return nil
+}
 
 func privateHTTPSWAFPolicyID(scope frontdoor.ResourceScope, run, prefix, configured string) (string, error) {
 	if run == "" || prefix == "" {

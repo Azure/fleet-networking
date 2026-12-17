@@ -15,12 +15,14 @@ setup)
   principal="${2:?hub principal is required}"
   body="$(jq --arg run "$E2E_RUN_ID" \
     '.tags = {"source":"fleet-networking", "fleet-e2e-run":$run}' "$fixture")"
-  az rest --method put --url "https://management.azure.com$AFD_WAF_POLICY_ID?api-version=$api_version" \
-    --body "$body" >/dev/null
-  az resource wait --ids "$AFD_WAF_POLICY_ID" --api-version "$api_version" \
-    --custom "properties.provisioningState=='Succeeded'" --interval 15 --timeout 900
-  az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role "Network Contributor" \
-    --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --scope "$AFD_WAF_POLICY_ID" >/dev/null
+  for policy_id in "$AFD_WAF_POLICY_ID" "${AFD_WAF_POLICY_ID}replacement"; do
+    az rest --method put --url "https://management.azure.com$policy_id?api-version=$api_version" \
+      --body "$body" >/dev/null
+    az resource wait --ids "$policy_id" --api-version "$api_version" \
+      --custom "properties.provisioningState=='Succeeded'" --interval 15 --timeout 900
+    az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role "Network Contributor" \
+      --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --scope "$policy_id" >/dev/null
+  done
   ;;
 cleanup)
   if [[ "$RETAIN_AFD_E2E_SETUP" == true ]]; then
@@ -28,14 +30,16 @@ cleanup)
     exit 1
   fi
   resources="$(az resource list --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$AZURE_RESOURCE_GROUP" -o json)"
-  exists="$(jq --arg id "$AFD_WAF_POLICY_ID" 'any(.[]; (.id | ascii_downcase) == ($id | ascii_downcase))' <<<"$resources")"
-  if [[ "$exists" == false ]]; then
-    exit 0
-  fi
-  az resource wait --ids "$AFD_WAF_POLICY_ID" --api-version "$api_version" --interval 15 --timeout 900 \
-    --custom "properties.securityPolicyLinks==\`[]\` && properties.frontendEndpointLinks==\`[]\`"
-  az resource delete --ids "$AFD_WAF_POLICY_ID" --api-version "$api_version"
-  az resource wait --ids "$AFD_WAF_POLICY_ID" --api-version "$api_version" --deleted --interval 15 --timeout 900
+  for policy_id in "$AFD_WAF_POLICY_ID" "${AFD_WAF_POLICY_ID}replacement"; do
+    exists="$(jq --arg id "$policy_id" 'any(.[]; (.id | ascii_downcase) == ($id | ascii_downcase))' <<<"$resources")"
+    if [[ "$exists" == false ]]; then
+      continue
+    fi
+    az resource wait --ids "$policy_id" --api-version "$api_version" --interval 15 --timeout 900 \
+      --custom "properties.securityPolicyLinks==\`[]\` && properties.frontendEndpointLinks==\`[]\`"
+    az resource delete --ids "$policy_id" --api-version "$api_version"
+    az resource wait --ids "$policy_id" --api-version "$api_version" --deleted --interval 15 --timeout 900
+  done
   ;;
 *)
   echo "error: expected setup or cleanup" >&2

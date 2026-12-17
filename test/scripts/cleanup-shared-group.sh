@@ -42,7 +42,8 @@ if ! jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg run "$E2E_RUN_ID" --arg gro
           else true end)
        else
          (.type | ascii_downcase) as $type |
-         (($type == "microsoft.network/frontdoorwebapplicationfirewallpolicies" and .name == ($prefix + "waf")) or
+         (($type == "microsoft.network/frontdoorwebapplicationfirewallpolicies" and
+           (.name == ($prefix + "waf") or .name == ($prefix + "wafreplacement"))) or
           (["microsoft.network/virtualnetworks", "microsoft.network/publicipaddresses",
             "microsoft.containerregistry/registries", "microsoft.managedidentity/userassignedidentities"] | index($type)) != null)
        end) and (.name | ascii_downcase | startswith($prefix))

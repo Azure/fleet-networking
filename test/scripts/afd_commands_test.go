@@ -362,6 +362,7 @@ func TestAFDInstalledAzureCLIOptions(t *testing.T) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(readAFDFile(t, log+".jsonl")))
 	help := map[string]string{}
+	wafDeletes := 0
 	for {
 		var args []string
 		if err := decoder.Decode(&args); errors.Is(err, io.EOF) {
@@ -371,6 +372,9 @@ func TestAFDInstalledAzureCLIOptions(t *testing.T) {
 		}
 		if args[0] != "az" {
 			continue
+		}
+		if len(args) > 2 && args[1] == "resource" && args[2] == "delete" {
+			wafDeletes++
 		}
 		firstOption := 1
 		for firstOption < len(args) && !strings.HasPrefix(args[firstOption], "-") {
@@ -392,6 +396,9 @@ func TestAFDInstalledAzureCLIOptions(t *testing.T) {
 				t.Errorf("installed Azure CLI does not document option %s for %s", arg, command)
 			}
 		}
+	}
+	if wafDeletes != 2 {
+		t.Fatalf("expected both WAF fixtures to be cleaned up, got %d deletions", wafDeletes)
 	}
 }
 

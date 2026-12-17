@@ -44,7 +44,7 @@ import (
 var privateHTTPSServer string
 
 var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https-proof"), func() {
-	It("proves both TLS hops, WAF enforcement, probes, hub-policy withdrawal, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
+	It("proves both TLS hops, WAF enforcement and updates, policy switching, probes, hub-policy withdrawal, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
 		if os.Getenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF") != "true" {
 			Skip("Explicit live authorization and ENABLE_AFD_PRIVATE_HTTPS_PROOF=true are required")
 		}
@@ -63,6 +63,8 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		resources, err := armresources.NewClient(scope.SubscriptionID, credential, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(verifyPrivateHTTPSWAFPolicy(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"), true)).To(Succeed())
+		replacementWAFID := wafID + "replacement"
+		Expect(verifyPrivateHTTPSWAFPolicy(ctx, resources, replacementWAFID, os.Getenv("E2E_RUN_ID"), true)).To(Succeed())
 		verifier, err := frontdoor.NewRouteProvisioner(scope, credential, nil)
 		Expect(err).NotTo(HaveOccurred())
 		profiles, err := armcdn.NewProfilesClient(scope.SubscriptionID, credential, nil)
@@ -116,25 +118,34 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			return nil
 		})
 		var published string
-		waitPrivateHTTPPhase(ctx, "HTTPS enabled graph", func(ctx context.Context) error {
-			var current gatewayv1.Gateway
-			if err := hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
-				return err
-			}
-			host, err := privateHTTPGatewayState(&current, true, 1)
-			if err != nil {
-				return err
-			}
-			observed, err := verifier.VerifyEnabledHTTPPreview(ctx, owner, model)
-			if err != nil {
-				return err
-			}
-			if observed != host {
-				return fmt.Errorf("published hostname differs from the observed owned endpoint")
-			}
-			published = host
-			return nil
-		})
+		waitEnabledGraph := func(phase string) {
+			waitPrivateHTTPPhase(ctx, phase, func(ctx context.Context) error {
+				var current gatewayv1.Gateway
+				if err := hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
+					return err
+				}
+				if current.Annotations[annotations.AFDWAFPolicyIDAnnotation] != model.WAFPolicyID {
+					return fmt.Errorf("Gateway WAF annotation does not match expected policy")
+				}
+				host, err := privateHTTPGatewayState(&current, true, 1)
+				if err != nil {
+					return err
+				}
+				observed, err := verifier.VerifyEnabledHTTPPreview(ctx, owner, model)
+				if err != nil {
+					return err
+				}
+				if observed != host {
+					return fmt.Errorf("published hostname differs from the observed owned endpoint")
+				}
+				if published != "" && published != host {
+					return fmt.Errorf("WAF change replaced the AFD endpoint hostname")
+				}
+				published = host
+				return nil
+			})
+		}
+		waitEnabledGraph("HTTPS enabled graph")
 		members := make(map[string]bool)
 		for _, member := range memberClusters {
 			members[member.Name()] = true
@@ -170,22 +181,63 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		}
 		waitPrivateHTTPPhase(ctx, "verified end-to-end TLS traffic", func(ctx context.Context) error { return checkTraffic(ctx, members) })
 		By("proving WAF blocking on root and nested paths while ordinary HTTPS traffic still reaches private members")
-		var wafBlocked privateHTTPStabilityWindow
-		waitPrivateHTTPPhase(ctx, "HTTPS WAF enforcement", func(ctx context.Context) error {
-			for _, path := range []string{privateHTTPSWAFBlockPath, "/nested" + privateHTTPSWAFBlockPath + "/resource"} {
-				reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+path, uniquename.RandomLowerCaseAlphabeticString(24))
-				if err != nil {
-					return wafBlocked.observe(time.Now(), err)
+		waitWAFEnforcement := func(phase, blockedPath, allowedPath string) {
+			var wafBlocked privateHTTPStabilityWindow
+			waitPrivateHTTPPhase(ctx, phase, func(ctx context.Context) error {
+				for _, path := range []string{blockedPath, "/nested" + blockedPath + "/resource"} {
+					reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+path, uniquename.RandomLowerCaseAlphabeticString(24))
+					if err != nil {
+						return wafBlocked.observe(time.Now(), err)
+					}
+					if err := validatePrivateHTTPSWAFBlock(reply); err != nil {
+						return wafBlocked.observe(time.Now(), err)
+					}
 				}
-				if err := validatePrivateHTTPSWAFBlock(reply); err != nil {
-					return wafBlocked.observe(time.Now(), err)
+				if allowedPath != "" {
+					nonce := uniquename.RandomLowerCaseAlphabeticString(24)
+					reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+allowedPath, nonce)
+					if err != nil {
+						return wafBlocked.observe(time.Now(), err)
+					}
+					if _, err := validatePrivateHTTPResponse(reply, service.Namespace, nonce, published, members); err != nil {
+						return wafBlocked.observe(time.Now(), err)
+					}
 				}
-			}
-			return wafBlocked.observe(time.Now(), checkTraffic(ctx, members))
-		})
+				return wafBlocked.observe(time.Now(), checkTraffic(ctx, members))
+			})
+		}
+		waitWAFEnforcement("HTTPS WAF enforcement", privateHTTPSWAFBlockPath, privateHTTPSWAFUpdatedPath)
 		AddReportEntry("HTTPS WAF proof", map[string]string{
 			"policyID": wafID, "mode": "Prevention", "blockedPath": privateHTTPSWAFBlockPath,
 			"evidence": "exact custom 403 response with Azure edge reference; ordinary private HTTPS requests succeeded",
+		})
+		By("updating the attached WAF rule without changing the Gateway")
+		var beforeRuleUpdate gatewayv1.Gateway
+		Expect(hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(gateway), &beforeRuleUpdate)).To(Succeed())
+		Expect(updatePrivateHTTPSWAFRule(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"))).To(Succeed())
+		waitWAFEnforcement("HTTPS live WAF rule update", privateHTTPSWAFUpdatedPath, privateHTTPSWAFBlockPath)
+		var afterRuleUpdate gatewayv1.Gateway
+		Expect(hubCluster.Client().Get(ctx, client.ObjectKeyFromObject(gateway), &afterRuleUpdate)).To(Succeed())
+		Expect(afterRuleUpdate.Spec).To(Equal(beforeRuleUpdate.Spec))
+		Expect(afterRuleUpdate.Annotations).To(Equal(beforeRuleUpdate.Annotations))
+		waitEnabledGraph("HTTPS graph after external WAF rule update")
+		AddReportEntry("HTTPS WAF live rule update", map[string]string{
+			"policyID": wafID, "blockedPath": privateHTTPSWAFUpdatedPath, "allowedPath": privateHTTPSWAFBlockPath,
+		})
+
+		By("switching the Gateway to the second run-owned WAF policy")
+		beforeSwitch := afterRuleUpdate.DeepCopy()
+		afterRuleUpdate.Annotations[annotations.AFDWAFPolicyIDAnnotation] = replacementWAFID
+		Expect(hubCluster.Client().Patch(ctx, &afterRuleUpdate, client.MergeFrom(beforeSwitch))).To(Succeed())
+		model.WAFPolicyID = replacementWAFID
+		waitEnabledGraph("HTTPS graph after WAF policy switch")
+		waitWAFEnforcement("HTTPS switched WAF policy enforcement", privateHTTPSWAFBlockPath, privateHTTPSWAFUpdatedPath)
+		waitPrivateHTTPPhase(ctx, "original WAF detached after policy switch", func(ctx context.Context) error {
+			return verifyPrivateHTTPSWAFPolicy(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"), true)
+		})
+		AddReportEntry("HTTPS WAF policy switch", map[string]string{
+			"previousPolicyID": wafID, "policyID": replacementWAFID,
+			"blockedPath": privateHTTPSWAFBlockPath, "allowedPath": privateHTTPSWAFUpdatedPath,
 		})
 		for _, member := range memberClusters {
 			waitPrivateHTTPSProbe(ctx, member, service, hostname)
@@ -222,7 +274,12 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		cleanupPrivateHTTPGateway(ctx, gateway, scope, owner, roots, profiles)
 		By("verifying controller-owned profile cleanup preserved the externally managed test WAF and removed its association")
 		waitPrivateHTTPPhase(ctx, "WAF survives controller cleanup without associations", func(ctx context.Context) error {
-			return verifyPrivateHTTPSWAFPolicy(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"), true)
+			for _, id := range []string{wafID, replacementWAFID} {
+				if err := verifyPrivateHTTPSWAFPolicy(ctx, resources, id, os.Getenv("E2E_RUN_ID"), true); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	}, SpecTimeout(privateHTTPSpecTimeout))
 })
