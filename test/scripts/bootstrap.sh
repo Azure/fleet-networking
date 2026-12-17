@@ -361,6 +361,7 @@ helm install hub-net-controller-manager \
     --set crdInstaller.image.repository=$REGISTRY/net-crd-installer \
     --set-string crdInstaller.image.tag="$TAG" \
     --set crdInstaller.isE2ETest=true \
+    --set crdInstaller.installGatewayClasses=true \
         $( [ "$ENABLE_TRAFFIC_MANAGER" = "true" ] && echo "--set enableTrafficManagerFeature=true -f hub_azure_config.yaml" )
 
 # Helm install charts for member clusters.
