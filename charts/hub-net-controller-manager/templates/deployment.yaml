@@ -29,6 +29,9 @@ spec:
             - --mode=hub
             - --v={{ .Values.crdInstaller.logVerbosity }}
             - --e2e-test={{ .Values.crdInstaller.isE2ETest }}
+            {{- if .Values.crdInstaller.installGatewayClasses }}
+            - --install-gateway-classes
+            {{- end }}
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}

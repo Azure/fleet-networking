@@ -19,6 +19,7 @@ COPY cmd/net-crd-installer/ cmd/net-crd-installer/
 # Build-time dependency: fleet/pkg/utils/controller -> fleet/pkg/utils -> api/v1alpha1.
 # API sources are not copied into the runtime image; CRD installation uses the manifests below.
 COPY api/ api/
+COPY pkg/common/ pkg/common/
 
 # Build with CGO enabled for internal usage
 RUN echo "Building images with GOOS=linux GOARCH=$GOARCH"
