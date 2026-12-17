@@ -7,9 +7,6 @@ package utils
 
 import (
 	"fmt"
-	"os/exec"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -207,11 +204,8 @@ var _ = Describe("AFD GatewayClass installation", func() {
 	})
 })
 
-// createTestGatewayClassCRD installs the real GatewayClass CRD from the selected gateway-api module.
 func createTestGatewayClassCRD(serveV1 bool) *apiextensionsv1.CustomResourceDefinition {
-	module, err := exec.CommandContext(ctx, "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
-	Expect(err).NotTo(HaveOccurred())
-	crd, err := getCRDFromPath(filepath.Join(strings.TrimSpace(string(module)), "config", "crd", "standard", "gateway.networking.k8s.io_gatewayclasses.yaml"), scheme)
+	crd, err := getCRDFromPath("testdata/gateway.networking.k8s.io_gatewayclasses.yaml", scheme)
 	Expect(err).NotTo(HaveOccurred())
 	for i := range crd.Spec.Versions {
 		if crd.Spec.Versions[i].Name == gatewayv1.GroupVersion.Version {
