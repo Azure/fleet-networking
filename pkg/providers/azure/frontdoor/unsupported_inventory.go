@@ -29,13 +29,6 @@ func (p *RouteProvisioner) verifyUnsupportedInventory(ctx context.Context, graph
 		}); err != nil {
 		return err
 	}
-	if err := verifyEmptyProfileCollection(ctx, "security policies",
-		p.policies.NewListByProfilePager(scope.ResourceGroup, profile, nil),
-		func(page armcdn.SecurityPoliciesClientListByProfileResponse) (int, bool) {
-			return len(page.Value), page.Value != nil
-		}); err != nil {
-		return err
-	}
 	return verifyEmptyProfileCollection(ctx, "secrets",
 		p.secrets.NewListByProfilePager(scope.ResourceGroup, profile, nil),
 		func(page armcdn.SecretsClientListByProfileResponse) (int, bool) {

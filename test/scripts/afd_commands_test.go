@@ -350,8 +350,15 @@ func TestAFDInstalledAzureCLIOptions(t *testing.T) {
 		t.Fatal("Azure CLI is required for the requested local-tool compatibility check")
 	}
 	log := installAFDCommandStubs(t)
+	t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", enabled)
+	t.Setenv("ORIGIN_TLS_NAMESPACE", "https-proof-script")
+	t.Setenv("ORIGIN_TLS_HOSTNAME", "origin.example.com")
+	t.Setenv("AFD_TEST_WAF_STATE", filepath.Join(t.TempDir(), "waf.json"))
 	if output, err := runAFDScript(t, "./install-afd.sh"); err != nil {
 		t.Fatalf("could not capture installer commands: %s: %v", output, err)
+	}
+	if output, err := runAFDScript(t, "./afd-waf.sh", "cleanup"); err != nil {
+		t.Fatalf("could not capture WAF cleanup commands: %s: %v", output, err)
 	}
 	decoder := json.NewDecoder(strings.NewReader(readAFDFile(t, log+".jsonl")))
 	help := map[string]string{}

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
@@ -33,10 +34,14 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 		return false, nil
 	}
 	if model == nil || !reflect.DeepEqual(*model, staging.model) {
-		// HTTP discards stale results and reconciles again; programmed HTTPS must also
-		// request guarded suspension because the mismatch may reflect TLS revocation.
-		if staging.err == nil && staging.http.State == frontdoor.HTTPPreviewProgrammed &&
-			isHTTPSModel(staging.model) {
+		// Unprotected HTTP discards stale results. TLS/WAF intent changes also
+		// request guarded suspension because protection may have been revoked.
+		wasProtected := isHTTPSModel(staging.model) || staging.model.WAFPolicyID != ""
+		_, hasWAFAnnotation := gateway.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+		requestsWAF := hasWAFAnnotation || (model != nil && model.WAFPolicyID != "")
+		wasProgrammed := staging.err == nil &&
+			staging.http.State == frontdoor.HTTPPreviewProgrammed
+		if wasProgrammed && (wasProtected || requestsWAF) {
 			return false, errProvisioningIntentChanged
 		}
 		return false, nil
@@ -92,14 +97,14 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 	}
 }
 
-func (r *Reconciler) suspendPostProvisioningTLS(ctx context.Context, gateway *gatewayv1.Gateway,
+func (r *Reconciler) suspendPostProvisioningProtection(ctx context.Context, gateway *gatewayv1.Gateway,
 	staging *gatewayStaging, cause error) (bool, error) {
 	if cause == nil || staging == nil || staging.err != nil || staging.http == nil ||
 		staging.http.State != frontdoor.HTTPPreviewProgrammed {
 		return false, cause
 	}
 	// Provider success does not turn a later Kubernetes read failure into revocation.
-	suspended, err := r.suspendChangedTLS(ctx, gateway, staging.model, cause)
+	suspended, err := r.suspendChangedProtection(ctx, gateway, staging.model, cause)
 	return gatewayIsolationObserved(suspended), err
 }
 

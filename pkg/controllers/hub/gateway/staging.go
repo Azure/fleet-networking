@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"go.goms.io/fleet-networking/pkg/annotations"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
@@ -90,7 +91,7 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 	owner, err := r.prepareProvisioning(ctx, gateway, *model)
 	if err != nil {
 		// Preparation revalidates intent after resolution, before the provider runs.
-		suspended, suspendErr := r.suspendChangedTLS(ctx, gateway, *model, err)
+		suspended, suspendErr := r.suspendChangedProtection(ctx, gateway, *model, err)
 		if suspended != nil {
 			return suspended, suspendErr
 		}
@@ -110,16 +111,13 @@ func (r *Reconciler) stageGraph(ctx context.Context, gateway *gatewayv1.Gateway)
 }
 
 // Failed observations authorize retries, not withdrawal. Revalidate a confirmed
-// intent change and cleanup ownership before suspending an existing TLS endpoint.
-func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.Gateway,
+// intent change and cleanup ownership before suspending a TLS/WAF endpoint.
+func (r *Reconciler) suspendChangedProtection(ctx context.Context, expected *gatewayv1.Gateway,
 	model gatewaymodel.GlobalGateway, cause error) (*gatewayStaging, error) {
-	// Invalid/mixed intent can leave HTTPS serving; safety checks any HTTPS listener,
-	// not just the supported single-listener shape.
-	if !errors.Is(cause, errProvisioningIntentChanged) || r.HTTPProvisioner == nil || !slices.ContainsFunc(expected.Spec.Listeners, func(listener gatewayv1.Listener) bool {
-		return listener.Protocol == gatewayv1.HTTPSProtocolType
-	}) {
+	if r.HTTPProvisioner == nil || !errors.Is(cause, errProvisioningIntentChanged) {
 		return nil, cause
 	}
+
 	hubUID, err := r.provisioningHubUID(ctx)
 	if err != nil {
 		return nil, errors.Join(cause, err)
@@ -129,6 +127,16 @@ func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.
 		return nil, errors.Join(cause, err)
 	}
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
+		return nil, cause
+	}
+	_, hadWAFAnnotation := expected.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	_, hasWAFAnnotation := current.Annotations[annotations.AFDWAFPolicyIDAnnotation]
+	requiresWAF := hadWAFAnnotation || hasWAFAnnotation || model.WAFPolicyID != ""
+	// Invalid/mixed intent can leave HTTPS serving; check every listener.
+	requiresTLS := slices.ContainsFunc(current.Spec.Listeners, func(listener gatewayv1.Listener) bool {
+		return listener.Protocol == gatewayv1.HTTPSProtocolType
+	})
+	if !requiresTLS && !requiresWAF {
 		return nil, cause
 	}
 	actual, err := resolveGateway(ctx, r.APIReader, current.DeepCopy(), class)
@@ -145,8 +153,8 @@ func (r *Reconciler) suspendChangedTLS(ctx context.Context, expected *gatewayv1.
 	}
 	start := time.Now()
 	suspension, suspendErr := r.suspendEndpoint(ctx, owner)
-	r.recordGraphOperation(current, graphSuspendUncertainTLS, time.Since(start), suspendErr)
-	logGatewayTLSSuspension(ctx, suspension, cause, suspendErr)
+	r.recordGraphOperation(current, graphSuspendChangedProtection, time.Since(start), suspendErr)
+	logGatewayProtectionSuspension(ctx, graphSuspendChangedProtection, suspension, cause, suspendErr)
 	staging := &gatewayStaging{uid: current.UID, generation: current.Generation, invalid: true, suspension: &suspension, err: suspendErr}
 	return staging, errors.Join(cause, suspendErr)
 }

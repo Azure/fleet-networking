@@ -867,7 +867,7 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 		errors.New("suspension denied"), errors.New("status patch denied")
 	for _, tt := range []struct {
 		name                            string
-		policy, http, conflict          bool
+		policy, http, waf, conflict     bool
 		denied, recoverOnRetry          bool
 		loseFinalizer, changeGeneration bool
 		failAt                          int
@@ -879,6 +879,7 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 		{name: "status conflict", policy: true, conflict: true, failAt: 2},
 		{name: "status patch denied", patchErr: patchDenied, failAt: 2},
 		{name: "HTTP unchanged", http: true, failAt: 2},
+		{name: "WAF HTTP ready revalidation", http: true, waf: true, failAt: 2},
 		{name: "finalizer lost", failAt: 2, loseFinalizer: true},
 		{name: "generation changed", failAt: 2, changeGeneration: true},
 		{name: "suspension failure not consulted", denied: true, failAt: 2},
@@ -889,6 +890,12 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 			c, gateway, _, r, provider := tlsControllerFixture(t, 1)
 			if tt.http {
 				c, gateway, _, r, provider = httpControllerFixture(t)
+			}
+			if tt.waf {
+				gateway.Annotations["networking.fleet.azure.com/afd-waf-policy-id"] = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
+				if err := c.Update(ctx, gateway); err != nil {
+					t.Fatal(err)
+				}
 			}
 			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)}
 			if _, err := r.Reconcile(ctx, request); err != nil {
@@ -938,13 +945,7 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 				t.Fatalf("post-provider read failure attempted suspension or skipped status retry: withdrawals=%d patches=%d",
 					provider.withdrawals, patches)
 			}
-			wantDelay := 30 * time.Second
-			for i := 0; i < 3; i++ {
-				r.retryLimiter.When(request)
-			}
-			if got := r.retryLimiter.When(request); got != wantDelay {
-				t.Fatalf("post-provider retry delay=%s, want %s", got, wantDelay)
-			}
+			assertPostProviderRetryDelay(t, r, request)
 			// A denied status patch can retain old readiness; the error remains visible.
 			assertHTTPGatewayReadiness(t, c, gateway, tt.patchErr != nil)
 			assertPostProviderErrors(t, err, nil, tt.patchErr, false)
@@ -952,6 +953,17 @@ func TestPostProviderReadFailureRetriesWithoutSuspension(t *testing.T) {
 				t.Fatalf("post-provider read failure attempted enforcement: %v", err)
 			}
 		})
+	}
+}
+
+func assertPostProviderRetryDelay(t *testing.T, r *Reconciler, request ctrl.Request) {
+	t.Helper()
+	want := 30 * time.Second
+	for i := 0; i < 3; i++ {
+		r.retryLimiter.When(request)
+	}
+	if got := r.retryLimiter.When(request); got != want {
+		t.Fatalf("post-provider retry delay=%s, want %s", got, want)
 	}
 }
 
@@ -989,7 +1001,7 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			}
 			assertHTTPGatewayReadiness(t, c, gateway, true)
 			logs.Reset()
-			beforeSuspension := graphMetricSamples(t, testTLSSuspensionOperation, "")
+			beforeSuspension := graphMetricSamples(t, testProtectionSuspensionOperation, "")
 			changed, patches := false, 0
 			r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -1036,10 +1048,10 @@ func TestPostProviderPolicyChangeSuspendsOwnedHTTPS(t *testing.T) {
 			if wantWithdrawals != 0 && provider.owner.ResourceGroup != testGatewayGroup {
 				t.Fatalf("withdrawal resource group = %q, want recorded group %q", provider.owner.ResourceGroup, testGatewayGroup)
 			}
-			if got := strings.Count(logs.String(), "AFD TLS safety suspension progress"); got != wantWithdrawals {
+			if got := strings.Count(logs.String(), "AFD safety suspension progress"); got != wantWithdrawals {
 				t.Fatalf("safety suspension logging missed or duplicated an authorized attempt: got=%d want=%d\n%s", got, wantWithdrawals, logs)
 			}
-			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testTLSSuspensionOperation, ""), float64(wantWithdrawals))
+			assertGraphMetricDelta(t, beforeSuspension, graphMetricSamples(t, testProtectionSuspensionOperation, ""), float64(wantWithdrawals))
 			if tt.conflict && patches != 2 {
 				t.Fatalf("status conflict did not exercise a retry: patches=%d", patches)
 			}
@@ -1082,7 +1094,7 @@ func TestChangedTLSRequiresSuccessfulCurrentIntentReads(t *testing.T) {
 					return cl.List(ctx, list, opts...)
 				},
 			})
-			staging, err := r.suspendChangedTLS(ctx, gateway, provider.model, errProvisioningIntentChanged)
+			staging, err := r.suspendChangedProtection(ctx, gateway, provider.model, errProvisioningIntentChanged)
 			if staging != nil || provider.withdrawals != 0 || !errors.Is(err, errProvisioningIntentChanged) ||
 				(dependency != "recovered intent" && !errors.Is(err, failure)) {
 				t.Fatalf("changed intent bypassed current reads or recovery: staging=%+v err=%v withdrawals=%d", staging, err, provider.withdrawals)

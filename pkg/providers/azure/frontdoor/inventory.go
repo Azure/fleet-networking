@@ -63,7 +63,7 @@ func requireExplicitInventoryPage(collection string, explicit bool) error {
 	return nil
 }
 
-func (p *RouteProvisioner) observeSupportedInventory(ctx context.Context, owner GatewayOwner,
+func (p *RouteProvisioner) verifyInventoryAndFindExtraOrigins(ctx context.Context, owner GatewayOwner,
 	model gatewaymodel.GlobalGateway, graph HTTPPreviewRequests) ([]armcdn.AFDOrigin, error) {
 	return p.observeHTTPInventory(ctx, owner, model, graph, armcdn.EnabledStateDisabled, armcdn.EnabledStateDisabled)
 }
@@ -134,6 +134,9 @@ func (p *RouteProvisioner) observeHTTPInventoryWithTopology(ctx context.Context,
 		return nil, err
 	}
 	if err := p.verifyUnsupportedInventory(ctx, graph); err != nil {
+		return nil, err
+	}
+	if err := p.verifyWAFPolicyInventory(ctx, graph); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {

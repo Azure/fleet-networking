@@ -6,7 +6,7 @@
 # 4. Collect and validate run-owned identities, node resource groups and role assignments.
 # 5. Stop hub controllers when needed and delete verified Traffic Manager and Front Door profiles.
 # 6. Remove node-group and kubelet role assignments, delete AKS clusters and wait for node groups to disappear.
-# 7. Remove remaining role assignments, peerings, public IPs, VNets, registries and identities.
+# 7. Remove remaining role assignments, detached test WAF, peerings, public IPs, VNets, registries and identities.
 # 8. Verify that no run-owned resources or controller profiles remain, preserving the shared group.
 #
 set -o errexit
@@ -42,8 +42,9 @@ if ! jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg run "$E2E_RUN_ID" --arg gro
           else true end)
        else
          (.type | ascii_downcase) as $type |
-         (["microsoft.network/virtualnetworks", "microsoft.network/publicipaddresses",
-           "microsoft.containerregistry/registries", "microsoft.managedidentity/userassignedidentities"] | index($type)) != null
+         (($type == "microsoft.network/frontdoorwebapplicationfirewallpolicies" and .name == ($prefix + "waf")) or
+          (["microsoft.network/virtualnetworks", "microsoft.network/publicipaddresses",
+            "microsoft.containerregistry/registries", "microsoft.managedidentity/userassignedidentities"] | index($type)) != null)
        end) and (.name | ascii_downcase | startswith($prefix))
     else true end)
 ' <<<"$resources" >/dev/null; then
@@ -301,6 +302,8 @@ while IFS= read -r id; do
   [[ -n "$id" ]] || continue
   az role assignment delete --ids "$id"
 done <<<"$group_assignment_ids"
+
+bash "$(dirname "${BASH_SOURCE[0]}")/afd-waf.sh" cleanup
 
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue

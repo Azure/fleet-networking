@@ -116,7 +116,7 @@ func TestBuildBackendRequestsRejectsUnsafeIntent(t *testing.T) {
 		}},
 		{"shared target different ports", func(m *gatewaymodel.GlobalGateway) { appendBackend(m).Port++ }},
 		{"capacity overflow", func(m *gatewaymodel.GlobalGateway) { *m = capacityModel(101, 1) }},
-		{"unimplemented WAF protection", func(m *gatewaymodel.GlobalGateway) {
+		{"invalid WAF policy ID", func(m *gatewaymodel.GlobalGateway) {
 			m.WAFPolicyID = "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
 		}},
 		{"unsupported Host override", func(m *gatewaymodel.GlobalGateway) {

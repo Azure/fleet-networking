@@ -258,7 +258,7 @@ const afdAzureStub = `#!/bin/bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$AFD_TEST_COMMAND_LOG"
 jq -cn --args '$ARGS.positional' -- az "$@" >>"$AFD_TEST_COMMAND_LOG.jsonl"
-kind="$1 $2"; shift 2
+if [[ "$1" == rest ]]; then kind=rest; shift; else kind="$1 $2"; shift 2; fi
 verb="${1:-}"
 if [[ "$kind" == "role assignment" || "$kind" == "network private-link-service" ]]; then
   kind="$kind $verb"
@@ -272,6 +272,10 @@ case "$kind" in
   "role assignment create")
     required="--subscription --role --assignee-object-id --assignee-principal-type --scope"; allowed="$required" ;;
   "role assignment list") required="--subscription --scope"; allowed="$required --all" ;;
+  "resource list") required="--subscription --resource-group -o"; allowed="$required" ;;
+  "resource wait") required="--ids --api-version --interval --timeout"; allowed="$required --custom --deleted" ;;
+  "resource delete") required="--ids --api-version"; allowed="$required" ;;
+  rest) required="--method --url --body"; allowed="$required" ;;
   *) echo "unexpected Azure operation: $kind" >&2; exit 1 ;;
 esac
 declare -A options=()
@@ -280,7 +284,7 @@ while [[ $# -gt 0 ]]; do
   [[ " $allowed " == *" $key "* && -z "${options[$key]+found}" ]] || {
     echo "invalid or repeated argument for $kind: $key" >&2; exit 2;
   }
-  if [[ "$key" == --all ]]; then
+  if [[ "$key" == --all || "$key" == --deleted ]]; then
     options[$key]=true
     shift
   else
@@ -292,7 +296,7 @@ done
 for key in $required; do
   [[ -n "${options[$key]:-}" ]] || { echo "missing required argument $key" >&2; exit 2; }
 done
-[[ "${options[--subscription]}" == test-subscription ]] || { echo "wrong subscription" >&2; exit 2; }
+[[ "${options[--subscription]:-test-subscription}" == test-subscription ]] || { echo "wrong subscription" >&2; exit 2; }
 if [[ "$kind" == "role assignment list" && -n "${options[--all]:-}" && -n "${options[--scope]:-}" ]]; then
   echo "ERROR: group or scope are not required when --all is used" >&2
   exit 2
@@ -323,6 +327,30 @@ case "$kind" in
   "role assignment create"|"role assignment list")
     if [[ "$verb" == list && "${AFD_TEST_EMPTY_BINDINGS:-}" == true ]]; then printf '[]\n'; exit 0; fi
     printf '[{"principalId":"%s-principal","scope":"%s","roleDefinitionId":"/roles/acdd72a7-3385-48ef-bd42-f606fba81ae7"}]\n' "${HUB_AZURE_CLUSTER:-hub}" "$scope" ;;
+  "resource list")
+    if [[ -s "${AFD_TEST_WAF_STATE:-}" ]]; then jq -s '.' "$AFD_TEST_WAF_STATE"; else printf '[]\n'; fi ;;
+  rest)
+    [[ "${options[--method]}" == put &&
+       "${options[--url]}" == "https://management.azure.com$AFD_WAF_POLICY_ID?api-version=2022-05-01" ]]
+    jq --arg id "$AFD_WAF_POLICY_ID" --arg name "$AFD_WAF_POLICY_NAME" '
+      .id=$id | .name=$name | .type="Microsoft.Network/frontdoorWebApplicationFirewallPolicies" |
+      .properties.provisioningState="Succeeded" | .properties.securityPolicyLinks=[] | .properties.frontendEndpointLinks=[]
+    ' <<<"${options[--body]}" >"$AFD_TEST_WAF_STATE" ;;
+  "resource wait")
+    [[ "$id" == "$AFD_WAF_POLICY_ID" && "${options[--api-version]}" == 2022-05-01 &&
+       "${options[--interval]}" == 15 && "${options[--timeout]}" == 900 ]]
+    if [[ -n "${options[--custom]:-}" ]]; then
+      case "${options[--custom]}" in
+        "properties.provisioningState=='Succeeded'")
+          jq -e '.properties.provisioningState=="Succeeded"' "$AFD_TEST_WAF_STATE" >/dev/null ;;
+        "properties.securityPolicyLinks=="*" && properties.frontendEndpointLinks=="*)
+          jq -e '.properties.securityPolicyLinks==[] and .properties.frontendEndpointLinks==[]' "$AFD_TEST_WAF_STATE" >/dev/null ;;
+        *) echo "unexpected resource wait condition" >&2; exit 2 ;;
+      esac
+    fi ;;
+  "resource delete")
+    [[ "$id" == "$AFD_WAF_POLICY_ID" && "${options[--api-version]}" == 2022-05-01 ]]
+    : >"$AFD_TEST_WAF_STATE" ;;
   *) echo "unexpected Azure operation: $kind" >&2; exit 1 ;;
 esac
 `
@@ -380,6 +408,7 @@ func afdTestEnvironment(t *testing.T) {
 		"AFD_TEST_FAIL_COMMAND", "AFD_TEST_EMPTY_BINDINGS", "AFD_TEST_REAL_HELM",
 		"AFD_TEST_SECOND_MANAGED_BY", "AFD_TEST_SECOND_CLUSTER_ID",
 		"AFD_TEST_RENDERED",
+		"AFD_TEST_WAF_STATE", "AFD_WAF_POLICY_NAME", "AFD_WAF_POLICY_ID",
 	} {
 		t.Setenv(name, "")
 	}

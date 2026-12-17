@@ -26,7 +26,9 @@ origins remain private; the AFD edge is public. AFD Standard, public origins,
 custom client domains/certificates, mTLS, private/custom CAs and per-member TLS
 identities are outside this first iteration. Existing supported routing limits
 remain: one listener, root prefix, one logical backend/port, no hostname
-restrictions, filters or WAF association in the executable subset.
+restrictions or filters in the executable subset. Optional existing WAF
+association is implemented separately; see
+[Optional WAF](gep-1748-gateway-api.md#optional-waf).
 
 ## Selected customer contract
 

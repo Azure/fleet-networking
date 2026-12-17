@@ -14,7 +14,16 @@ changing controller capability or removing its policy API dependency.
 The fixture exercises system-verified edge
 HTTPS, member TLS/SNI and real probe logs, exact Private Link approvals, no HTTP
 fallback/redirect, both-member delivery, operator hub-policy deletion,
-sustained withdrawal and owned cleanup. This is not
+sustained withdrawal, deterministic WAF blocking and owned cleanup. Setup
+automatically creates the run-scoped Premium Prevention WAF policy and grants
+the hub identity access on that policy only. The test attaches it, verifies
+normal traffic plus exact custom 403 blocking at root-level and nested paths,
+and proves Gateway cleanup preserves the detached policy. Shared harness
+cleanup then deletes the verified run-owned WAF after associations are gone.
+No existing WAF policy or new user-supplied policy ID is required.
+Include WAF provisioning/costs, association, scoped RBAC and deletion in the
+approved live scope; see the [HTTPS E2E guide](README.md#installed-controller-private-https-proof-prepared-not-live-verified).
+This is not
 a claim that the entire engineering scenario matrix has been proven live.
 
 ## Observed live validation

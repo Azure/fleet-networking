@@ -60,7 +60,7 @@ type armReadError struct{ error }
 func (e *armReadError) Unwrap() error { return e.error }
 
 // ReconcileHTTPPreview maintains the gated private HTTP graph with at most one
-// graph write and a 30-second graph budget, without LRO polling. HTTPS errors,
+// graph write and a 30-second graph budget, without LRO polling. TLS/WAF errors,
 // except failed ARM reads, trigger separately bounded safety suspension.
 // Callers must first persist cleanup ownership/finalizers and revalidate current
 // authorization. The enabled manager injects this lifecycle; live platform and
@@ -83,8 +83,10 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	suspensionCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	secure := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
-	defer p.suspendUnverifiedTLS(suspensionCtx, owner, secure, &result, &reconcileErr)
+	usesTLS := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
+	usesWAF := model.WAFPolicyID != ""
+	requiresProtection := usesTLS || usesWAF
+	defer p.suspendUnverifiedProtection(suspensionCtx, owner, requiresProtection, &result, &reconcileErr)
 	profile, endpoint, found, err := p.backends.observeRoots(ctx, owner, graph.Roots)
 	if err != nil {
 		return HTTPPreviewProvisioningResult{}, err
@@ -126,23 +128,7 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 	}
 	_, err = p.observeHTTPInventoryWithTopology(ctx, owner, model, graph, endpointState, routeState, true)
 	if err != nil {
-		var change *originTopologyChange
-		if errors.As(err, &change) {
-			return p.reconcileOriginTopology(ctx, owner, model, graph, endpointState, change)
-		}
-		var mismatch *graphMismatchError
-		if !errors.As(err, &mismatch) {
-			return httpInventoryProgress(ctx, err, secure, endpointState)
-		}
-		if endpointState == armcdn.EnabledStateEnabled {
-			return p.suspendHTTPPreview(ctx, owner, err.Error())
-		}
-		staged, stageErr := p.stageHTTPPreview(ctx, owner, model)
-		if stageErr != nil {
-			return HTTPPreviewProvisioningResult{}, fmt.Errorf("restage HTTP graph after %s: %w", err.Error(), stageErr)
-		}
-		staged.Diagnostic = err.Error()
-		return staged, nil
+		return p.reconcileHTTPInventoryChange(ctx, owner, model, graph, endpointState, requiresProtection, err)
 	}
 	pendingActivation, err := bootstrapEndpoint(endpoint)
 	if err != nil {
@@ -171,22 +157,54 @@ func (p *RouteProvisioner) ReconcileHTTPPreview(ctx context.Context, owner Gatew
 		EndpointHostName: *endpoint.Properties.HostName}, nil
 }
 
-func (p *RouteProvisioner) suspendUnverifiedTLS(ctx context.Context, owner GatewayOwner, secure bool,
+func (p *RouteProvisioner) reconcileHTTPInventoryChange(ctx context.Context, owner GatewayOwner,
+	model gatewaymodel.GlobalGateway, graph HTTPPreviewRequests, endpointState armcdn.EnabledState,
+	requiresProtection bool, err error) (HTTPPreviewProvisioningResult, error) {
+	var wafChange *wafPolicyChange
+	if errors.As(err, &wafChange) {
+		if endpointState == armcdn.EnabledStateEnabled {
+			return p.suspendHTTPPreview(ctx, owner, wafChange.Error())
+		}
+		if err := p.reconcileWAFPolicy(ctx, owner, graph, wafChange); err != nil {
+			return HTTPPreviewProvisioningResult{}, err
+		}
+		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: wafChange.Error()}, nil
+	}
+	var change *originTopologyChange
+	if errors.As(err, &change) {
+		return p.reconcileOriginTopology(ctx, owner, model, graph, endpointState, change)
+	}
+	var mismatch *graphMismatchError
+	if !errors.As(err, &mismatch) {
+		return httpInventoryProgress(ctx, err, requiresProtection, endpointState)
+	}
+	if endpointState == armcdn.EnabledStateEnabled {
+		return p.suspendHTTPPreview(ctx, owner, err.Error())
+	}
+	staged, stageErr := p.stageHTTPPreview(ctx, owner, model)
+	if stageErr != nil {
+		return HTTPPreviewProvisioningResult{}, fmt.Errorf("restage HTTP graph after %s: %w", err.Error(), stageErr)
+	}
+	staged.Diagnostic = err.Error()
+	return staged, nil
+}
+
+func (p *RouteProvisioner) suspendUnverifiedProtection(ctx context.Context, owner GatewayOwner, requiresProtection bool,
 	result *HTTPPreviewProvisioningResult, reconcileErr *error) {
 	var readErr *armReadError
 	// No unsafe state was proved by a failed read; leave AFD unchanged and retry.
-	if !secure || *reconcileErr == nil || errors.As(*reconcileErr, &readErr) {
+	if !requiresProtection || *reconcileErr == nil || errors.As(*reconcileErr, &readErr) {
 		return
 	}
 	suspension, err := p.SuspendEndpoint(ctx, owner)
-	*result = HTTPPreviewProvisioningResult{State: HTTPPreviewSuspending, Suspension: suspension, Diagnostic: "TLS isolation/configuration could not be verified"}
+	*result = HTTPPreviewProvisioningResult{State: HTTPPreviewSuspending, Suspension: suspension, Diagnostic: "TLS/WAF protection could not be verified"}
 	*reconcileErr = errors.Join(*reconcileErr, err)
 }
 
-func httpInventoryProgress(ctx context.Context, err error, secure bool, endpointState armcdn.EnabledState) (HTTPPreviewProvisioningResult, error) {
+func httpInventoryProgress(ctx context.Context, err error, requiresProtection bool, endpointState armcdn.EnabledState) (HTTPPreviewProvisioningResult, error) {
 	if errors.Is(err, errInventoryPending) {
-		// Pending inventory cannot prove excluded-origin absence for active TLS.
-		if secure && endpointState == armcdn.EnabledStateEnabled {
+		// Pending inventory cannot verify the complete graph for active TLS/WAF.
+		if requiresProtection && endpointState == armcdn.EnabledStateEnabled {
 			return HTTPPreviewProvisioningResult{}, err
 		}
 		return HTTPPreviewProvisioningResult{State: HTTPPreviewPending, Diagnostic: err.Error()}, ctx.Err()
@@ -243,11 +261,14 @@ func (p *RouteProvisioner) VerifyEnabledHTTPPreview(ctx context.Context, owner G
 
 func (p *RouteProvisioner) reconcileUnreadyHTTPRoots(ctx context.Context, owner GatewayOwner,
 	model gatewaymodel.GlobalGateway, profile armcdn.Profile) (HTTPPreviewProvisioningResult, error) {
-	if model.Listeners[0].Protocol != gatewaymodel.ProtocolHTTPS || profile.ID == nil {
+	usesTLS := model.Listeners[0].Protocol == gatewaymodel.ProtocolHTTPS
+	usesWAF := model.WAFPolicyID != ""
+	requiresProtection := usesTLS || usesWAF
+	if !requiresProtection || profile.ID == nil {
 		return p.stageHTTPPreview(ctx, owner, model)
 	}
 	result, err := p.suspendHTTPPreview(ctx, owner, fmt.Sprintf(
-		"owned AFD profile pending (provisioning=%s, resource=%s); HTTPS inventory cannot be verified",
+		"owned AFD profile pending (provisioning=%s, resource=%s); TLS/WAF protection cannot be verified",
 		ptr.Deref(profile.Properties.ProvisioningState, ""), ptr.Deref(profile.Properties.ResourceState, "")))
 	if result.Suspension.State == EndpointAbsent || result.Suspension.State == EndpointSuspended {
 		// Fresh provisioning and already isolated endpoints can wait asynchronously.

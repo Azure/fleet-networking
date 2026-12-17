@@ -78,7 +78,7 @@ func ParseGatewayConfig(annotations map[string]string) (GatewayConfig, error) {
 
 	if value, found := annotations[AFDWAFPolicyIDAnnotation]; found {
 		// Parsing preserves declared protection; it does not mean WAF is associated.
-		if err := validateWAFPolicyID(value); err != nil {
+		if err := ValidateWAFPolicyID(value); err != nil {
 			return GatewayConfig{}, fmt.Errorf("annotation %q has invalid value %q: %w", AFDWAFPolicyIDAnnotation, value, err)
 		}
 		config.WAFPolicyID = value
@@ -111,7 +111,8 @@ func rejectUnsupportedAFDAnnotations(annotations map[string]string, allowed map[
 	return nil
 }
 
-func validateWAFPolicyID(value string) error {
+// ValidateWAFPolicyID accepts an Azure Front Door WAF policy resource ID.
+func ValidateWAFPolicyID(value string) error {
 	parts := strings.Split(strings.Trim(value, "/"), "/")
 	if len(parts) != 8 ||
 		!strings.EqualFold(parts[0], "subscriptions") ||

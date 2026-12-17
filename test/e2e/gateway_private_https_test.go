@@ -19,6 +19,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/cdn/armcdn/v2"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v9"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -43,7 +44,7 @@ import (
 var privateHTTPSServer string
 
 var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https-proof"), func() {
-	It("proves both TLS hops, probes, hub-policy withdrawal, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
+	It("proves both TLS hops, WAF enforcement, probes, hub-policy withdrawal, no HTTP fallback and cleanup using installed controllers", func(ctx SpecContext) {
 		if os.Getenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF") != "true" {
 			Skip("Explicit live authorization and ENABLE_AFD_PRIVATE_HTTPS_PROOF=true are required")
 		}
@@ -57,6 +58,11 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		credential, err := azidentity.NewDefaultAzureCredential(nil)
 		Expect(err).NotTo(HaveOccurred())
 		scope := frontdoor.ResourceScope{SubscriptionID: subscriptionID, ResourceGroup: atmResourceGroup}
+		wafID, err := privateHTTPSWAFPolicyID(scope, os.Getenv("E2E_RUN_ID"), os.Getenv("E2E_RESOURCE_PREFIX"), os.Getenv("AFD_WAF_POLICY_ID"))
+		Expect(err).NotTo(HaveOccurred(), "HTTPS setup must provision the run-owned test WAF")
+		resources, err := armresources.NewClient(scope.SubscriptionID, credential, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(verifyPrivateHTTPSWAFPolicy(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"), true)).To(Succeed())
 		verifier, err := frontdoor.NewRouteProvisioner(scope, credential, nil)
 		Expect(err).NotTo(HaveOccurred())
 		profiles, err := armcdn.NewProfilesClient(scope.SubscriptionID, credential, nil)
@@ -71,6 +77,7 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 		}, NodeTimeout(time.Minute))
 		gateway := framework.Gateway(service.Namespace, "private-https", class.Name, "", map[string]string{
 			annotations.AFDResourceGroupAnnotation: scope.ResourceGroup,
+			annotations.AFDWAFPolicyIDAnnotation:   wafID,
 		})
 		gateway.Spec.Listeners = []gatewayv1.Listener{{Name: "https", Protocol: gatewayv1.HTTPSProtocolType, Port: 443,
 			TLS: &gatewayv1.ListenerTLSConfig{Mode: ptr.To(gatewayv1.TLSModeTerminate), Options: map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue{
@@ -162,6 +169,24 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			return nil
 		}
 		waitPrivateHTTPPhase(ctx, "verified end-to-end TLS traffic", func(ctx context.Context) error { return checkTraffic(ctx, members) })
+		By("proving WAF blocking on root and nested paths while ordinary HTTPS traffic still reaches private members")
+		var wafBlocked privateHTTPStabilityWindow
+		waitPrivateHTTPPhase(ctx, "HTTPS WAF enforcement", func(ctx context.Context) error {
+			for _, path := range []string{privateHTTPSWAFBlockPath, "/nested" + privateHTTPSWAFBlockPath + "/resource"} {
+				reply, err := requestPrivateHTTP(ctx, httpClient, "https://"+published+path, uniquename.RandomLowerCaseAlphabeticString(24))
+				if err != nil {
+					return wafBlocked.observe(time.Now(), err)
+				}
+				if err := validatePrivateHTTPSWAFBlock(reply); err != nil {
+					return wafBlocked.observe(time.Now(), err)
+				}
+			}
+			return wafBlocked.observe(time.Now(), checkTraffic(ctx, members))
+		})
+		AddReportEntry("HTTPS WAF proof", map[string]string{
+			"policyID": wafID, "mode": "Prevention", "blockedPath": privateHTTPSWAFBlockPath,
+			"evidence": "exact custom 403 response with Azure edge reference; ordinary private HTTPS requests succeeded",
+		})
 		for _, member := range memberClusters {
 			waitPrivateHTTPSProbe(ctx, member, service, hostname)
 		}
@@ -195,6 +220,10 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 			return blocked.observe(time.Now(), err)
 		})
 		cleanupPrivateHTTPGateway(ctx, gateway, scope, owner, roots, profiles)
+		By("verifying controller-owned profile cleanup preserved the externally managed test WAF and removed its association")
+		waitPrivateHTTPPhase(ctx, "WAF survives controller cleanup without associations", func(ctx context.Context) error {
+			return verifyPrivateHTTPSWAFPolicy(ctx, resources, wafID, os.Getenv("E2E_RUN_ID"), true)
+		})
 	}, SpecTimeout(privateHTTPSpecTimeout))
 })
 

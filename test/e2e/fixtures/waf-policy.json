@@ -1,0 +1,29 @@
+{
+  "location": "global",
+  "sku": {"name": "Premium_AzureFrontDoor"},
+  "properties": {
+    "policySettings": {
+      "enabledState": "Enabled",
+      "mode": "Prevention",
+      "customBlockResponseStatusCode": 403,
+      "customBlockResponseBody": "ZmxlZXQtbmV0d29ya2luZy1lMmUtd2FmLWJsb2Nr"
+    },
+    "customRules": {
+      "rules": [{
+        "name": "FleetE2EBlock",
+        "priority": 1,
+        "enabledState": "Enabled",
+        "ruleType": "MatchRule",
+        "action": "Block",
+        "matchConditions": [{
+          "matchVariable": "RequestUri",
+          "operator": "Contains",
+          "negateCondition": false,
+          "matchValue": ["/fleet-waf-block"],
+          "transforms": []
+        }]
+      }]
+    },
+    "managedRules": {"managedRuleSets": []}
+  }
+}

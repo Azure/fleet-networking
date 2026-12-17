@@ -20,7 +20,8 @@ type DisabledGraphStagingResult struct {
 	Roots RootProvisioningResult
 	Route RouteProvisioningResult
 	// InventoryVerified covers supported membership/convergence and empty
-	// unsupported domain/rule-set/security-policy/secret collections, not readiness.
+	// unsupported domain/rule-set/secret collections and the expected WAF association,
+	// not readiness.
 	InventoryVerified bool
 	// StaleOriginsPending counts observed extras awaiting verified cleanup.
 	StaleOriginsPending int
@@ -59,20 +60,28 @@ func (p *RouteProvisioner) StageDisabledGraph(ctx context.Context, owner Gateway
 	if route.State == DisabledRouteObserved &&
 		(route.Backends.State == PrivateBackendsConfigured || route.Backends.State == PrivateBackendsConverged) {
 		// Later collection reads must prove both membership and managed convergence.
-		stale, err := p.observeSupportedInventory(ctx, owner, model, graph)
+		extraOrigins, err := p.verifyInventoryAndFindExtraOrigins(ctx, owner, model, graph)
 		if err != nil {
+			var change *wafPolicyChange
+			if errors.As(err, &change) {
+				if err := p.reconcileWAFPolicy(ctx, owner, graph, change); err != nil {
+					return DisabledGraphStagingResult{}, err
+				}
+				result.Diagnostic = change.Error()
+				return result, nil
+			}
 			if errors.Is(err, errInventoryPending) {
 				result.Diagnostic = err.Error()
 				return result, ctx.Err()
 			}
 			return DisabledGraphStagingResult{}, err
 		}
-		if len(stale) != 0 {
+		if len(extraOrigins) != 0 {
 			// All inventory must pass before cleanup; submissions/404s are not absence.
-			if err := p.pruneStaleOrigin(ctx, owner, graph, stale); err != nil {
+			if err := p.pruneStaleOrigin(ctx, owner, graph, extraOrigins); err != nil {
 				return DisabledGraphStagingResult{}, err
 			}
-			result.StaleOriginsPending = len(stale)
+			result.StaleOriginsPending = len(extraOrigins)
 			return result, nil
 		}
 		result.InventoryVerified = true

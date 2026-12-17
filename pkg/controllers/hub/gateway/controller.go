@@ -176,7 +176,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 		return nil
 	})
 	// ARM safety mutations must not repeat with status conflicts or depend on a successful patch.
-	postIsolated, evaluationErr := r.suspendPostProvisioningTLS(ctx, &current, staging, evaluationErr)
+	postIsolated, evaluationErr := r.suspendPostProvisioningProtection(ctx, &current, staging, evaluationErr)
 	retryIsolated = postIsolated || gatewayIsolationObserved(staging)
 	logPersistedGatewayStatus(ctx, persistedGateway, err)
 	if err == nil && observedGateway != nil {

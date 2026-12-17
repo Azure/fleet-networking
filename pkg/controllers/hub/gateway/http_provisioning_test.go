@@ -35,6 +35,57 @@ import (
 
 const httpPreviewHostname = "observed.azurefd.net"
 
+func TestWAFControllerRevalidatesAnnotationAfterProvisioning(t *testing.T) {
+	const annotation = "networking.fleet.azure.com/afd-waf-policy-id"
+	const policyID = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/security/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/waf"
+	for _, action := range []string{"add", "add empty", "add malformed", "replace", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := context.Background()
+			c, gateway, _, r, provider := httpControllerFixture(t)
+			if action == "replace" || action == "remove" {
+				gateway.Annotations[annotation] = policyID
+			}
+			if err := c.Update(ctx, gateway); err != nil {
+				t.Fatal(err)
+			}
+			provider.during = func() {
+				provider.during = nil
+				var current gatewayv1.Gateway
+				if err := c.Get(ctx, client.ObjectKeyFromObject(gateway), &current); err != nil {
+					t.Fatal(err)
+				}
+				switch action {
+				case "add", "add empty", "add malformed":
+					if current.Annotations == nil {
+						current.Annotations = make(map[string]string)
+					}
+					current.Annotations[annotation] = policyID
+					if action == "add empty" {
+						current.Annotations[annotation] = ""
+					} else if action == "add malformed" {
+						current.Annotations[annotation] = "invalid-policy-id"
+					}
+				case "remove":
+					delete(current.Annotations, annotation)
+				case "replace":
+					current.Annotations[annotation] = policyID + "-replacement"
+				}
+				if err := c.Update(ctx, &current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := graphMetricSamples(t, testProtectionSuspensionOperation, "")
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
+			if !errors.Is(err, errProvisioningIntentChanged) || provider.calls != 1 || provider.withdrawals != 1 {
+				t.Fatalf("annotation-only WAF change reused stale protection: err=%v calls=%d withdrawals=%d",
+					err, provider.calls, provider.withdrawals)
+			}
+			assertHTTPGatewayReadiness(t, c, gateway, false)
+			assertGraphMetricDelta(t, before, graphMetricSamples(t, testProtectionSuspensionOperation, ""), 1)
+		})
+	}
+}
+
 type fakeHTTPProvisioner struct {
 	fakeGraphStager
 	progress    frontdoor.HTTPPreviewProvisioningResult
