@@ -328,29 +328,39 @@ case "$kind" in
     if [[ "$verb" == list && "${AFD_TEST_EMPTY_BINDINGS:-}" == true ]]; then printf '[]\n'; exit 0; fi
     printf '[{"principalId":"%s-principal","scope":"%s","roleDefinitionId":"/roles/acdd72a7-3385-48ef-bd42-f606fba81ae7"}]\n' "${HUB_AZURE_CLUSTER:-hub}" "$scope" ;;
   "resource list")
-    if [[ -s "${AFD_TEST_WAF_STATE:-}" ]]; then jq -s '.' "$AFD_TEST_WAF_STATE"; else printf '[]\n'; fi ;;
+    files=()
+    for policy_id in "$AFD_WAF_POLICY_ID" "${AFD_WAF_POLICY_ID}replacement"; do
+      file="${AFD_TEST_WAF_STATE:-}.${policy_id##*/}"
+      if [[ -s "$file" ]]; then files+=("$file"); fi
+    done
+    if [[ "${#files[@]}" -gt 0 ]]; then jq -s '.' "${files[@]}"; else printf '[]\n'; fi ;;
   rest)
-    [[ "${options[--method]}" == put &&
-       "${options[--url]}" == "https://management.azure.com$AFD_WAF_POLICY_ID?api-version=2022-05-01" ]]
-    jq --arg id "$AFD_WAF_POLICY_ID" --arg name "$AFD_WAF_POLICY_NAME" '
+    [[ "${options[--method]}" == put ]]
+    id="${options[--url]#https://management.azure.com}"
+    id="${id%%\?*}"
+    [[ ( "$id" == "$AFD_WAF_POLICY_ID" || "$id" == "${AFD_WAF_POLICY_ID}replacement" ) &&
+       "${options[--url]}" == "https://management.azure.com$id?api-version=2022-05-01" ]]
+    jq --arg id "$id" --arg name "${id##*/}" '
       .id=$id | .name=$name | .type="Microsoft.Network/frontdoorWebApplicationFirewallPolicies" |
       .properties.provisioningState="Succeeded" | .properties.securityPolicyLinks=[] | .properties.frontendEndpointLinks=[]
-    ' <<<"${options[--body]}" >"$AFD_TEST_WAF_STATE" ;;
+    ' <<<"${options[--body]}" >"$AFD_TEST_WAF_STATE.${id##*/}" ;;
   "resource wait")
-    [[ "$id" == "$AFD_WAF_POLICY_ID" && "${options[--api-version]}" == 2022-05-01 &&
+    [[ ( "$id" == "$AFD_WAF_POLICY_ID" || "$id" == "${AFD_WAF_POLICY_ID}replacement" ) &&
+       "${options[--api-version]}" == 2022-05-01 &&
        "${options[--interval]}" == 15 && "${options[--timeout]}" == 900 ]]
     if [[ -n "${options[--custom]:-}" ]]; then
       case "${options[--custom]}" in
         "properties.provisioningState=='Succeeded'")
-          jq -e '.properties.provisioningState=="Succeeded"' "$AFD_TEST_WAF_STATE" >/dev/null ;;
+          jq -e '.properties.provisioningState=="Succeeded"' "$AFD_TEST_WAF_STATE.${id##*/}" >/dev/null ;;
         "properties.securityPolicyLinks=="*" && properties.frontendEndpointLinks=="*)
-          jq -e '.properties.securityPolicyLinks==[] and .properties.frontendEndpointLinks==[]' "$AFD_TEST_WAF_STATE" >/dev/null ;;
+          jq -e '.properties.securityPolicyLinks==[] and .properties.frontendEndpointLinks==[]' "$AFD_TEST_WAF_STATE.${id##*/}" >/dev/null ;;
         *) echo "unexpected resource wait condition" >&2; exit 2 ;;
       esac
     fi ;;
   "resource delete")
-    [[ "$id" == "$AFD_WAF_POLICY_ID" && "${options[--api-version]}" == 2022-05-01 ]]
-    : >"$AFD_TEST_WAF_STATE" ;;
+    [[ ( "$id" == "$AFD_WAF_POLICY_ID" || "$id" == "${AFD_WAF_POLICY_ID}replacement" ) &&
+       "${options[--api-version]}" == 2022-05-01 ]]
+    : >"$AFD_TEST_WAF_STATE.${id##*/}" ;;
   *) echo "unexpected Azure operation: $kind" >&2; exit 1 ;;
 esac
 `

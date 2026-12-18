@@ -15,11 +15,17 @@ The fixture exercises system-verified edge
 HTTPS, member TLS/SNI and real probe logs, exact Private Link approvals, no HTTP
 fallback/redirect, both-member delivery, operator hub-policy deletion,
 sustained withdrawal, deterministic WAF blocking and owned cleanup. Setup
-automatically creates the run-scoped Premium Prevention WAF policy and grants
-the hub identity access on that policy only. The test attaches it, verifies
+automatically creates two run-scoped Premium Prevention WAF policies and grants
+the hub identity access on those policies only. The test attaches the first, verifies
 normal traffic plus exact custom 403 blocking at root-level and nested paths,
-and proves Gateway cleanup preserves the detached policy. Shared harness
-cleanup then deletes the verified run-owned WAF after associations are gone.
+then changes its live blocking rule without editing the Gateway and verifies
+that the new path blocks while the old path reaches the application. It switches
+the Gateway to the second policy and requires the inverse traffic behavior,
+the exact new ARM association, and the same AFD hostname. Each phase requires
+one minute of allowed/blocked evidence. Gateway cleanup must preserve both
+detached policies. Shared harness cleanup then deletes both verified run-owned
+WAF policies after associations are gone. These new update/switch phases have
+not yet been verified in a live run.
 No existing WAF policy or new user-supplied policy ID is required.
 Include WAF provisioning/costs, association, scoped RBAC and deletion in the
 approved live scope; see the [HTTPS E2E guide](README.md#installed-controller-private-https-proof-prepared-not-live-verified).
