@@ -216,7 +216,7 @@ BUILDKIT_VERSION ?= v0.18.1
 
 .PHONY: tidy
 tidy:
-	go mod tidy
+	sh ./hack/retry-go.sh mod tidy
 
 .PHONY: image
 image:
