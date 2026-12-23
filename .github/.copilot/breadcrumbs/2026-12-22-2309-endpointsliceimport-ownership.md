@@ -95,3 +95,9 @@ The hub networking chart installs the policy and binding, and requires Kubernete
 The race-enabled controller suite passed with Kubernetes 1.35.0 envtest, including
 the rendered policy test and in-place refresh after verified backfill. Helm lint,
 focused `go vet`, and `git diff --check` passed. No managed Fleet rollout was tested.
+
+### Legacy adoption restored
+
+The user chose to keep temporary name-only adoption in normal reconciliation and remove it
+later, accepting the LIST-to-update race and the lack of historical provenance. The admission
+policy stays. Adoption still requires an accepted exporter and exactly one same-name export.

@@ -614,14 +614,12 @@ var _ = Describe("endpointsliceexport controller", func() {
 			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
 		})
 
-		It("should refresh a legacy import in place after its source is backfilled", func() {
+		It("should adopt a requested legacy import in place when its export name is unique", func() {
 			legacyImport := legacyEndpointSliceImport(hubNSForMemberB, endpointSliceExport.Spec)
 			legacyImport.UID = ""
 			legacyImport.Spec.Endpoints[0].Addresses = []string{altIPAddr}
 			Expect(hubClient.Create(ctx, legacyImport)).Should(Succeed())
 			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
-			setEndpointSliceImportSource(legacyImport, endpointSliceExport)
-			Expect(hubClient.Update(ctx, legacyImport)).Should(Succeed())
 
 			Eventually(func(g Gomega) {
 				got := &fleetnetv1alpha1.EndpointSliceImport{}

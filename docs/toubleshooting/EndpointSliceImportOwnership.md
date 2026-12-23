@@ -30,9 +30,20 @@ audit preexisting source records if they were written while members could change
 
 ## Migrate legacy imports
 
-Imports with missing or incomplete source records are not adopted or withdrawn automatically. They retain
-their last-distributed endpoints. When a reconciling export encounters an ownership conflict, it logs the
-conflict and retries every minute.
+`EndpointSliceImport`s created by an earlier version of the hub controller have no source annotations. As a
+temporary rollout rule, the controller adopts a legacy import in place if the `ServiceImport` still requests
+it, the export's member is accepted by the `ServiceImport`, and a live hub read finds exactly one export with
+the same name. The update refreshes the endpoints and records ownership without changing the import's UID.
+
+A unique name does not prove historical ownership, and the uniqueness check is not atomic with the update.
+If the sole matching export is not the original source, or a same-name export appears during adoption, the
+controller can record the wrong owner. Removing the rule later does not undo an adoption. This migration
+assumes there is no active exploitation and no malicious same-name export. If exploitation is suspected,
+investigate and remove unauthorized exports first, then verify or clean up the affected imports.
+
+Imports with partial source annotations, imports without a unique matching export, and legacy imports no
+longer requested are not adopted or withdrawn automatically. They retain their last-distributed endpoints.
+When a reconciling export encounters an ownership conflict, it logs the conflict and retries every minute.
 
 List imports with missing or empty source annotations:
 
@@ -45,7 +56,7 @@ kubectl get endpointsliceimports -A -o json | jq -r '.items[]
   | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
-For an in-place migration, verify the original source independently (for example, from trusted historical
+For an import that was not adopted automatically, verify the original source independently (for example, from trusted historical
 hub audit records). A single same-name export does not establish provenance. Verify that the source's
 current export is the intended export and that its member is accepted by the corresponding
 `ServiceImport`. Then have an authorized operator use the policy's hub writer identity to update all
