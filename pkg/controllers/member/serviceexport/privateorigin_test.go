@@ -262,14 +262,14 @@ func TestDiscoverPrivateLinkOrigin(t *testing.T) {
 			}
 			before := service.DeepCopy()
 			r := &Reconciler{ResourceGroupName: "node-rg", AzureLoadBalancerClient: lbs, AzurePrivateLinkServiceClient: plss}
-			got, err := r.discoverPrivateLinkOrigin(context.Background(), service)
+			got, frontendID, err := r.discoverPrivateLinkOrigin(context.Background(), service)
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("error = %v, want %v", err, tt.err)
 			}
 			if got == nil || got.Ready != tt.ready || got.Reason != tt.reason {
 				t.Fatalf("origin = %#v, want ready=%v reason=%s", got, tt.ready, tt.reason)
 			}
-			if tt.ready && (got.ResourceID != testPLSID || got.Location != "eastus" || got.InternalIP != "10.0.0.10") {
+			if tt.ready && (got.ResourceID != testPLSID || got.Location != "eastus" || got.InternalIP != "10.0.0.10" || frontendID != testFrontendID) {
 				t.Errorf("unexpected ready origin: %#v", got)
 			}
 			if !reflect.DeepEqual(service, before) {
@@ -286,7 +286,7 @@ func TestDiscoverPrivateLinkOriginResourceGroups(t *testing.T) {
 	service.Annotations[objectmeta.ServiceAnnotationPLSName] = testPLSName
 	plss.items[0].ID = ptr.To(strings.Replace(testPLSID, "node-rg", "custom-pls-rg", 1))
 	r := &Reconciler{ResourceGroupName: "node-rg", AzureLoadBalancerClient: lbs, AzurePrivateLinkServiceClient: plss}
-	origin, err := r.discoverPrivateLinkOrigin(context.Background(), service)
+	origin, _, err := r.discoverPrivateLinkOrigin(context.Background(), service)
 	if err != nil || !origin.Ready {
 		t.Fatalf("origin = %#v, error = %v", origin, err)
 	}
@@ -294,7 +294,7 @@ func TestDiscoverPrivateLinkOriginResourceGroups(t *testing.T) {
 		t.Fatalf("wrong discovery groups: %v, %v", lbs.groups, plss.groups)
 	}
 	service.Annotations[objectmeta.ServiceAnnotationPLSName] = "unrelated-name"
-	origin, err = r.discoverPrivateLinkOrigin(context.Background(), service)
+	origin, _, err = r.discoverPrivateLinkOrigin(context.Background(), service)
 	if err != nil || origin.Ready || origin.Reason != "PrivateLinkServiceNotFound" {
 		t.Fatalf("named PLS mismatch did not fail closed: %#v, %v", origin, err)
 	}
@@ -314,7 +314,7 @@ func TestDiscoverPrivateLinkOriginConfiguration(t *testing.T) {
 			service, lbs, plss := privateOriginFixture()
 			r := &Reconciler{ResourceGroupName: "node-rg", AzureLoadBalancerClient: lbs, AzurePrivateLinkServiceClient: plss}
 			tt.change(r)
-			origin, err := r.discoverPrivateLinkOrigin(context.Background(), service)
+			origin, _, err := r.discoverPrivateLinkOrigin(context.Background(), service)
 			if err == nil || origin.Ready || origin.Reason != azureDiscoveryFailedReason {
 				t.Fatalf("incomplete discovery configuration did not fail explicitly: %#v, %v", origin, err)
 			}
@@ -328,7 +328,7 @@ func TestDiscoverPrivateLinkOriginConfiguration(t *testing.T) {
 func TestDiscoverPrivateLinkOriginDeadline(t *testing.T) {
 	service, lbs, plss := privateOriginFixture()
 	r := &Reconciler{ResourceGroupName: "node-rg", AzureLoadBalancerClient: lbs, AzurePrivateLinkServiceClient: plss}
-	if origin, err := r.discoverPrivateLinkOrigin(context.Background(), service); err != nil || !origin.Ready {
+	if origin, _, err := r.discoverPrivateLinkOrigin(context.Background(), service); err != nil || !origin.Ready {
 		t.Fatalf("discovery failed: %#v, %v", origin, err)
 	}
 	lbDeadline, lbOK := lbs.ctx.Deadline()
@@ -537,6 +537,7 @@ func TestExportServiceApprovesPrivateLinkRequests(t *testing.T) {
 		name        string
 		connections []*armnetwork.PrivateEndpointConnection
 		updateErr   error
+		mutatePLS   func(*armnetwork.PrivateLinkServiceProperties)
 		noDiscovery bool
 		wantUpdates []string
 		wantErr     bool
@@ -572,6 +573,22 @@ func TestExportServiceApprovesPrivateLinkRequests(t *testing.T) {
 			wantUpdates: []string{"afd"}, wantErr: true,
 		},
 		{
+			name:        "refuses a PLS rebound to another frontend since discovery",
+			connections: []*armnetwork.PrivateEndpointConnection{connection("afd", "Pending", tokened)},
+			mutatePLS: func(p *armnetwork.PrivateLinkServiceProperties) {
+				p.LoadBalancerFrontendIPConfigurations[0].ID = ptr.To(testFrontendID + "-other")
+			},
+			wantErr: true,
+		},
+		{
+			name:        "refuses a PLS no longer provisioned",
+			connections: []*armnetwork.PrivateEndpointConnection{connection("afd", "Pending", tokened)},
+			mutatePLS: func(p *armnetwork.PrivateLinkServiceProperties) {
+				p.ProvisioningState = ptr.To(armnetwork.ProvisioningStateUpdating)
+			},
+			wantErr: true,
+		},
+		{
 			name:        "disabled discovery performs no approval writes",
 			connections: []*armnetwork.PrivateEndpointConnection{connection("afd", "Pending", tokened)},
 			noDiscovery: true,
@@ -580,9 +597,14 @@ func TestExportServiceApprovesPrivateLinkRequests(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			service, lbs, plss := privateOriginFixture()
+			fresh := *plss.items[0].Properties
+			fresh.LoadBalancerFrontendIPConfigurations = []*armnetwork.FrontendIPConfiguration{{ID: ptr.To(testFrontendID)}}
+			fresh.PrivateEndpointConnections = tt.connections
+			if tt.mutatePLS != nil {
+				tt.mutatePLS(&fresh)
+			}
 			approver := &fakePrivateLinkApprover{updateErr: tt.updateErr, pls: armnetwork.PrivateLinkService{
-				ID: ptr.To(testPLSID), Name: ptr.To(testPLSName),
-				Properties: &armnetwork.PrivateLinkServiceProperties{PrivateEndpointConnections: tt.connections},
+				ID: ptr.To(testPLSID), Name: ptr.To(testPLSName), Properties: &fresh,
 			}}
 			export := &fleetnetv1beta1.ServiceExport{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: service.Name}}
 			hub := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()

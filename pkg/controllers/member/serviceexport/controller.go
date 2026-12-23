@@ -272,9 +272,10 @@ func (r *Reconciler) exportService(ctx context.Context, svcExport *fleetnetv1bet
 	}
 	svcExportPorts := extractServicePorts(svc)
 	var privateOrigin *fleetnetv1alpha1.PrivateLinkOrigin
+	var privateFrontendID string
 	var discoveryErr error
 	if r.EnablePrivateLinkOriginDiscovery {
-		privateOrigin, discoveryErr = r.discoverPrivateLinkOrigin(ctx, svc)
+		privateOrigin, privateFrontendID, discoveryErr = r.discoverPrivateLinkOrigin(ctx, svc)
 	}
 	klog.V(2).InfoS("Export the service or update the exported service",
 		"service", svcExport,
@@ -366,7 +367,7 @@ func (r *Reconciler) exportService(ctx context.Context, svcExport *fleetnetv1bet
 			r.Recorder.Eventf(svcExport, nil, corev1.EventTypeWarning, privateOrigin.Reason, "DiscoverPrivateOrigin", "Private ingress origin is not ready: %s", privateOrigin.Reason)
 		}
 		if privateOrigin.Ready {
-			approved, err := r.approvePrivateLinkRequests(ctx, svc, privateOrigin)
+			approved, err := r.approvePrivateLinkRequests(ctx, svc, privateOrigin, privateFrontendID)
 			if approved > 0 {
 				klog.V(2).InfoS("Approved AFD Private Link requests", "service", svcRef, "privateLinkService", privateOrigin.ResourceID, "count", approved)
 				if r.Recorder != nil {

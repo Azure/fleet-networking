@@ -42,7 +42,9 @@ principals are trusted to grant private access to the PLS.
 ## Behavior
 
 1. After publishing the InternalServiceExport with a ready private origin, the
-   member re-reads the discovered PLS by resource ID.
+   member re-reads the discovered PLS by resource ID. It writes only if the PLS
+   still references the load balancer frontend found by discovery and is
+   `Succeeded`; the resource ID alone does not change when the frontend does.
 2. It approves only `Pending` connections under that PLS whose description ends
    with the Service's token. A connection whose ID is outside the PLS is refused.
    The approved connection keeps the profile description without the token.
