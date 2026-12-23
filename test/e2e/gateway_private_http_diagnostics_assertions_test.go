@@ -167,6 +167,20 @@ func TestPrivateHTTPDiagnosticFieldShapes(t *testing.T) {
 	}
 }
 
+func TestPrivateHTTPDiagnosticDescriptionBoundary(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`"owned request"`:                      true,
+		`"owned request approval-token"`:       true,
+		`"owned request-other approval-token"`: false,
+	} {
+		fields := map[string]interface{}{}
+		diagnosticPrivateHTTPDescription(map[string]json.RawMessage{"description": json.RawMessage(raw)}, "description", "owned request", fields)
+		if fields["descriptionMatchesOwnedProfile"] != want || (fields["description"] != nil) != want {
+			t.Fatalf("%s projected as %v", raw, fields)
+		}
+	}
+}
+
 func TestPrivateHTTPDiagnosticCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

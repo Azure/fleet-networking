@@ -278,6 +278,20 @@ func TestPrivateHTTPApprovalCollection(t *testing.T) {
 		{name: "wrong request owner", wantErr: true, change: func(s *privateHTTPApprovalStub) {
 			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Description = ptr.To("foreign profile")
 		}},
+		{name: "prefixed foreign profile is ignored", change: func(s *privateHTTPApprovalStub) {
+			service := s.services["member-1"]
+			foreign := *service.Properties.PrivateEndpointConnections[0]
+			foreign.ID, foreign.Name = ptr.To(*foreign.ID+"-other"), ptr.To("member-1-other")
+			foreign.Properties = &armnetwork.PrivateEndpointConnectionProperties{
+				PrivateLinkServiceConnectionState: &armnetwork.PrivateLinkServiceConnectionState{
+					Status: ptr.To(privateHTTPLinkPending), Description: ptr.To("Fleet AFD private origin for owned-profile-other approval-token"),
+				},
+			}
+			service.Properties.PrivateEndpointConnections = append(service.Properties.PrivateEndpointConnections, &foreign)
+		}},
+		{name: "only prefixed foreign profile", wantErr: true, change: func(s *privateHTTPApprovalStub) {
+			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Description = ptr.To("Fleet AFD private origin for owned-profile-other approval-token")
+		}},
 		{name: "foreign connection identity", wantErr: true, change: func(s *privateHTTPApprovalStub) {
 			s.services["member-2"].Properties.PrivateEndpointConnections[0].ID = ptr.To("/foreign/connection")
 		}},
@@ -295,6 +309,13 @@ func TestPrivateHTTPApprovalCollection(t *testing.T) {
 			if tt.name == "first read failure still examines second" {
 				if !errors.Is(err, stub.readErrors["member-1"]) || !strings.Contains(err.Error(), "member-2") {
 					t.Fatalf("missing all-member failure evidence: %v", err)
+				}
+			}
+			if tt.name == "prefixed foreign profile is ignored" {
+				for _, request := range requests {
+					if strings.HasSuffix(request.id, "-other") {
+						t.Fatalf("selected foreign-profile request %s", request.id)
+					}
 				}
 			}
 			if err == nil && (privateHTTPApprovalsComplete(requests) == nil) != tt.approved {

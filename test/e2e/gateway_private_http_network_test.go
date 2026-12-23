@@ -142,8 +142,7 @@ func privateHTTPApprovalForPLS(desired frontdoor.PrivateLinkTarget,
 			continue
 		}
 		state := connection.Properties.PrivateLinkServiceConnectionState
-		// The hub appends a per-Service approval token after the owned-profile prefix.
-		if !strings.HasPrefix(ptr.Deref(state.Description, ""), description) {
+		if !privateHTTPOwnedDescription(ptr.Deref(state.Description, ""), description) {
 			continue
 		}
 		matches++
@@ -160,6 +159,12 @@ func privateHTTPApprovalForPLS(desired frontdoor.PrivateLinkTarget,
 		return privateHTTPApprovalRequest{}, fmt.Errorf("expected one owned-profile request on %s, observed %d", desired.ResourceID, matches)
 	}
 	return request, nil
+}
+
+// privateHTTPOwnedDescription accepts the exact owned-profile description or that description followed by
+// the hub's space-separated approval token, so "<profile>-other" never matches "<profile>".
+func privateHTTPOwnedDescription(got, description string) bool {
+	return got == description || strings.HasPrefix(got, description+" ")
 }
 
 func validatePrivateHTTPFrontend(service *corev1.Service, origin gatewaymodel.Origin,

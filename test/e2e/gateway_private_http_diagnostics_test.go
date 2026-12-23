@@ -177,7 +177,7 @@ func diagnosticPrivateHTTPDescription(object map[string]json.RawMessage, key, ex
 	}
 	var value string
 	// Messages end with a member approval token; report only the owned-profile prefix.
-	matches := json.Unmarshal(raw, &value) == nil && strings.HasPrefix(value, expected)
+	matches := json.Unmarshal(raw, &value) == nil && privateHTTPOwnedDescription(value, expected)
 	fields[key+"Present"] = true
 	fields[key+"MatchesOwnedProfile"] = matches
 	if matches {
