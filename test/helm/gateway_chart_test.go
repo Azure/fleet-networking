@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -52,7 +53,8 @@ var chartPath = filepath.Join("..", "..", "charts", "hub-gateway-controller-mana
 func TestGatewayChartDisabled(t *testing.T) {
 	got := renderChart(t)
 	if got.deployment == nil || got.account == nil || got.role == nil || got.binding == nil ||
-		got.clusterRole != nil || got.clusterBinding != nil || got.class != nil {
+		got.clusterRole != nil || got.clusterBinding != nil || got.class != nil ||
+		got.admissionPolicy != nil || got.admissionBinding != nil {
 		t.Fatalf("disabled resource inventory = %#v", got)
 	}
 	deployment, container := got.deployment, got.deployment.Spec.Template.Spec.Containers[0]
@@ -353,12 +355,16 @@ func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
 		{name: "ignored opt-in when installer is disabled", flags: []string{helmSetFlag, installClasses}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			args := []string{"template", "hub-net", filepath.Join("..", "..", "charts", "hub-net-controller-manager")}
+			args := []string{"template", "hub-net", filepath.Join("..", "..", "charts", "hub-net-controller-manager"), "--kube-version", "1.30.0"}
 			output, err := runHelm(t, append(args, tt.flags...)...)
 			if err != nil {
 				t.Fatalf("helm template: %v\n%s", err, output)
 			}
 			got := decodeRenderedChart(t, output)
+			if got.admissionPolicy == nil || got.admissionBinding == nil ||
+				got.admissionBinding.Spec.PolicyName != got.admissionPolicy.Name {
+				t.Fatal("hub networking chart must render an admission policy and its binding")
+			}
 			initContainers := got.deployment.Spec.Template.Spec.InitContainers
 			if len(initContainers) != tt.wantInit {
 				t.Fatalf("unexpected init containers: %v", initContainers)
@@ -398,13 +404,15 @@ func runHelm(t *testing.T, args ...string) ([]byte, error) {
 }
 
 type renderedChart struct {
-	deployment     *appsv1.Deployment
-	account        *corev1.ServiceAccount
-	role           *rbacv1.Role
-	binding        *rbacv1.RoleBinding
-	clusterRole    *rbacv1.ClusterRole
-	clusterBinding *rbacv1.ClusterRoleBinding
-	class          *gatewayv1.GatewayClass
+	deployment       *appsv1.Deployment
+	account          *corev1.ServiceAccount
+	role             *rbacv1.Role
+	binding          *rbacv1.RoleBinding
+	clusterRole      *rbacv1.ClusterRole
+	clusterBinding   *rbacv1.ClusterRoleBinding
+	class            *gatewayv1.GatewayClass
+	admissionPolicy  *admissionv1.ValidatingAdmissionPolicy
+	admissionBinding *admissionv1.ValidatingAdmissionPolicyBinding
 }
 
 func renderChart(t *testing.T, flags ...string) renderedChart {
@@ -462,6 +470,10 @@ func decodeRenderedChart(t *testing.T, output []byte) renderedChart {
 			got.clusterBinding = object
 		case *gatewayv1.GatewayClass:
 			got.class = object
+		case *admissionv1.ValidatingAdmissionPolicy:
+			got.admissionPolicy = object
+		case *admissionv1.ValidatingAdmissionPolicyBinding:
+			got.admissionBinding = object
 		default:
 			t.Fatalf("unexpected rendered resource %T", object)
 		}

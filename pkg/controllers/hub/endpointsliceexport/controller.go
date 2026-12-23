@@ -333,19 +333,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					hasConflict = true
 					return nil
 				}
-				// Re-verify ownership against the latest copy of an existing EndpointSliceImport; the update is
-				// guarded by its resource version, so it cannot race with a change of ownership.
-				if endpointSliceImport.ResourceVersion != "" && matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) == sourceMismatch {
-					if !isLegacyEndpointSliceImport(endpointSliceImport) {
-						return errEndpointSliceImportConflict
-					}
-					if err := r.checkLegacyEndpointSliceImportSource(ctx, endpointSliceExport); err != nil {
-						return err
-					}
-				}
-				setEndpointSliceImportSource(endpointSliceImport, endpointSliceExport)
-				endpointSliceImport.Spec = *endpointSliceExport.Spec.DeepCopy()
-				return nil
+				return r.syncEndpointSliceImport(ctx, endpointSliceImport, endpointSliceExport)
 			})
 			return createOrUpdateErr
 		}); err != nil {
@@ -367,6 +355,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *Reconciler) syncEndpointSliceImport(ctx context.Context, endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
+	// Re-verify ownership against the latest copy of an existing import. The update's resource version
+	// guards against concurrent changes to the import's ownership.
+	if endpointSliceImport.ResourceVersion != "" && matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) == sourceMismatch {
+		if !isLegacyEndpointSliceImport(endpointSliceImport) {
+			return errEndpointSliceImportConflict
+		}
+		if err := r.checkLegacyEndpointSliceImportSource(ctx, endpointSliceExport); err != nil {
+			return err
+		}
+	}
+	setEndpointSliceImportSource(endpointSliceImport, endpointSliceExport)
+	endpointSliceImport.Spec = *endpointSliceExport.Spec.DeepCopy()
+	return nil
 }
 
 // Remove this name-only ownership check after the legacy import migration window.
