@@ -303,9 +303,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// len(endpointSliceImportsToCreateOrUpdate) is at most 1. However, this behavior is subject to change as fleet
 	// networking evolves, and for future compatibility reasons, the function assumes that a Service might have been
 	// imported to multiple clusters.
+	sourceClusterID, err := hubconfig.MemberClusterIDFromNamespace(endpointSliceExport.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	sourceAccepted := false
 	for _, cluster := range svcImport.Status.Clusters {
-		if endpointSliceExport.Namespace == fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster) {
+		if sourceClusterID == cluster.Cluster {
 			sourceAccepted = true
 			break
 		}

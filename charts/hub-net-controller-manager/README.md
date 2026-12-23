@@ -19,7 +19,10 @@ _See [helm install](https://helm.sh/docs/helm/helm_install/) for command documen
 
 This chart requires Kubernetes 1.30 or later. It installs a cluster-wide
 ValidatingAdmissionPolicy and binding for `EndpointSliceImport`, tied to this
-release's service account. Install only one hub networking release per hub.
+release's service account. Other identities cannot create/delete imports,
+change their spec, or change source annotations; metadata-only member updates
+remain allowed. The Kubernetes controller manager is exempt for namespace
+cleanup. Install only one hub networking release per hub.
 See the [ownership guide](../../docs/toubleshooting/EndpointSliceImportOwnership.md)
 for policy and legacy import migration requirements.
 

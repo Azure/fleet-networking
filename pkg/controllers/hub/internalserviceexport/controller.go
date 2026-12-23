@@ -25,6 +25,7 @@ import (
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/condition"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
@@ -92,6 +93,10 @@ func (r *Reconciler) handleDelete(ctx context.Context, internalServiceExport *fl
 
 	internalServiceExportKObj := klog.KObj(internalServiceExport)
 	klog.V(2).InfoS("Removing internalServiceExport", "internalServiceExport", internalServiceExportKObj)
+	clusterID, err := hubconfig.MemberClusterIDFromNamespace(internalServiceExport.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// get serviceImport
 	serviceImport := &fleetnetv1alpha1.ServiceImport{}
@@ -114,7 +119,7 @@ func (r *Reconciler) handleDelete(ctx context.Context, internalServiceExport *fl
 	}
 
 	oldStatus := serviceImport.Status.DeepCopy()
-	removeClusterFromServiceImportStatus(serviceImport, internalServiceExport.Spec.ServiceReference.ClusterID)
+	removeClusterFromServiceImportStatus(serviceImport, clusterID)
 	if err := r.updateServiceImportStatus(ctx, serviceImport, oldStatus); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -191,6 +196,10 @@ func (r *Reconciler) updateInternalServiceExportStatus(ctx context.Context, inte
 
 func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fleetnetv1alpha1.InternalServiceExport) (ctrl.Result, error) {
 	internalServiceExportKObj := klog.KObj(internalServiceExport)
+	clusterID, err := hubconfig.MemberClusterIDFromNamespace(internalServiceExport.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	// get serviceImport
 	serviceImport := &fleetnetv1alpha1.ServiceImport{}
 	serviceImportName := types.NamespacedName{Namespace: internalServiceExport.Spec.ServiceReference.Namespace, Name: internalServiceExport.Spec.ServiceReference.Name}
@@ -221,7 +230,6 @@ func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fl
 	}
 
 	oldStatus := serviceImport.Status.DeepCopy()
-	clusterID := internalServiceExport.Spec.ServiceReference.ClusterID
 
 	// To simplify the implementation, we compare the whole ports structure.
 	// TODO, change to compare the ports by ignoring the order and protocol and port are the map keys.

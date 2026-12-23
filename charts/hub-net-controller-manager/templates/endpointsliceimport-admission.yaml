@@ -9,13 +9,14 @@ spec:
     resourceRules:
       - apiGroups: ["networking.fleet.azure.com"]
         apiVersions: ["v1alpha1"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["endpointsliceimports"]
         scope: Namespaced
   matchConditions:
-    - name: not-hub-networking-controller
+    - name: not-hub-networking-or-namespace-controller
       expression: >-
         request.userInfo.username != {{ printf "system:serviceaccount:%s:%s-sa" .Values.fleetSystemNamespace (include "hub-net-controller-manager.fullname" .) | quote }}
+        && request.userInfo.username != "system:kube-controller-manager"
   variables:
     - name: sourceKeys
       expression: >-
@@ -28,11 +29,11 @@ spec:
       expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
   validations:
     - expression: >-
-        request.operation == 'UPDATE' && variables.sourceKeys.all(k,
+        request.operation == 'UPDATE' && object.spec == oldObject.spec && variables.sourceKeys.all(k,
           k in variables.before
             ? k in variables.after && variables.before[k] == variables.after[k]
             : !(k in variables.after))
-      message: Only the hub networking controller may create EndpointSliceImports or change their source annotations.
+      message: Only the hub networking controller may create or delete EndpointSliceImports or change their spec or source annotations.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

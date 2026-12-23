@@ -46,6 +46,7 @@ import (
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/azureerrors"
 	"go.goms.io/fleet-networking/pkg/common/defaulter"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/metrics"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/trafficmanagerprofile"
@@ -547,7 +548,21 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 	}
 	internalServiceExportMap := make(map[string]*fleetnetv1alpha1.InternalServiceExport, len(internalServiceExportList.Items))
 	for i, export := range internalServiceExportList.Items {
-		internalServiceExportMap[export.Spec.ServiceReference.ClusterID] = &internalServiceExportList.Items[i]
+		clusterID, err := clusterIDForInternalServiceExport(&internalServiceExportList.Items[i])
+		if err != nil {
+			klog.ErrorS(err, "Ignoring InternalServiceExport with invalid cluster identity",
+				"internalServiceExport", klog.KObj(&internalServiceExportList.Items[i]),
+				"clusterID", export.Spec.ServiceReference.ClusterID)
+			continue
+		}
+		if export.Spec.ServiceReference.ClusterID != clusterID {
+			klog.ErrorS(fmt.Errorf("cluster ID does not match member namespace"),
+				"Ignoring the member-supplied cluster ID and using the namespace identity",
+				"internalServiceExport", klog.KObj(&internalServiceExportList.Items[i]),
+				"clusterID", export.Spec.ServiceReference.ClusterID,
+				"namespaceClusterID", clusterID)
+		}
+		internalServiceExportMap[clusterID] = &internalServiceExportList.Items[i]
 	}
 
 	desiredEndpoints := make(map[string]desiredEndpoint, len(serviceImport.Status.Clusters)) // key is the endpoint name
@@ -569,7 +584,7 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 			klog.V(2).InfoS("Invalid service for TrafficManager endpoint", "trafficManagerBackend", backendKObj, "serviceImport", serviceImportKObj, "clusterID", clusterStatus.Cluster, "error", err)
 			continue
 		}
-		endpoint := generateAzureTrafficManagerEndpoint(backend, internalServiceExport)
+		endpoint := generateAzureTrafficManagerEndpoint(backend, internalServiceExport, clusterStatus.Cluster)
 		desiredEndpoints[*endpoint.Name] = desiredEndpoint{
 			Endpoint: endpoint,
 			FromCluster: fleetnetv1beta1.FromCluster{
@@ -590,6 +605,10 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 	return desiredEndpoints, invalidServices, nil
 }
 
+func clusterIDForInternalServiceExport(export *fleetnetv1alpha1.InternalServiceExport) (string, error) {
+	return hubconfig.MemberClusterIDFromNamespace(export.Namespace)
+}
+
 // isValidTrafficManagerEndpoint returns error if the service cannot be added as a TrafficManager endpoint.
 func isValidTrafficManagerEndpoint(export *fleetnetv1alpha1.InternalServiceExport) error {
 	if export.Spec.Type != corev1.ServiceTypeLoadBalancer {
@@ -607,8 +626,8 @@ func isValidTrafficManagerEndpoint(export *fleetnetv1alpha1.InternalServiceExpor
 	return nil
 }
 
-func generateAzureTrafficManagerEndpoint(backend *fleetnetv1beta1.TrafficManagerBackend, serviceExport *fleetnetv1alpha1.InternalServiceExport) armtrafficmanager.Endpoint {
-	endpointName := fmt.Sprintf(AzureResourceEndpointNameFormat, generateAzureTrafficManagerEndpointNamePrefixFunc(backend), backend.Spec.Backend.Name, serviceExport.Spec.ServiceReference.ClusterID)
+func generateAzureTrafficManagerEndpoint(backend *fleetnetv1beta1.TrafficManagerBackend, serviceExport *fleetnetv1alpha1.InternalServiceExport, clusterID string) armtrafficmanager.Endpoint {
+	endpointName := fmt.Sprintf(AzureResourceEndpointNameFormat, generateAzureTrafficManagerEndpointNamePrefixFunc(backend), backend.Spec.Backend.Name, clusterID)
 	weight := serviceExport.Spec.Weight
 	// existing internalServiceExport object might not have this field set.
 	if serviceExport.Spec.Weight == nil {

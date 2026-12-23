@@ -79,6 +79,32 @@ package and hub manager passed.
 A unique current name does not prove historical ownership. Removing the migration
 branch later will not undo an incorrect adoption.
 
+## PR #482 security follow-up
+
+The user approved addressing the two security comments and explicitly leaving the
+cached-read cleanup race and staged chart rollout comments unfixed.
+
+1. [x] Reserve `EndpointSliceImport` spec/source writes and deletes through the
+   admission policy, while allowing metadata-only member updates and namespace
+   cleanup.
+2. [x] Derive cluster IDs from the reserved hub namespace in both hub status
+   writers and verify identity at traffic consumers.
+3. [x] Add targeted admission and cluster-identity regression tests; update
+   rollout/ownership documentation; run affected tests and lint.
+
+The policy denies non-hub create/delete and spec/source-annotation changes;
+`system:kube-controller-manager` remains exempt for namespace cleanup. The
+ServiceImport and InternalServiceExport writers now use the member ID encoded
+in the reserved namespace. EndpointSlice distribution and Traffic Manager
+selection use that namespace-derived ID, with Traffic Manager endpoint names
+also using the verified status identity.
+
+Race-enabled tests passed for hub ServiceImport, InternalServiceExport,
+EndpointSliceExport (including VAP envtest), and Traffic Manager controllers,
+as well as hubconfig. Chart contract tests, Helm lint, `go vet`, golangci-lint,
+and `git diff --check` passed. The stale cached-read cleanup race and staged
+chart rollout suggestions were intentionally not changed per user request.
+
 ## PR #482 review follow-up
 
 The user approved replacing automatic adoption with a verified operator backfill

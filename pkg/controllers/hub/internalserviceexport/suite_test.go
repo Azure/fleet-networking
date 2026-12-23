@@ -40,8 +40,8 @@ var (
 )
 
 const (
-	testMemberClusterA = "fleet-member-member-cluster-a"
-	testMemberClusterB = "fleet-member-member-cluster-b"
+	testMemberClusterA = "fleet-member-member-1"
+	testMemberClusterB = "fleet-member-member-2"
 )
 
 func TestAPIs(t *testing.T) {

@@ -50,6 +50,47 @@ func TestInternalServiceExportIndexerFunc(t *testing.T) {
 	}
 }
 
+func TestClusterIDForInternalServiceExport(t *testing.T) {
+	tests := []struct {
+		name    string
+		export  *fleetnetv1alpha1.InternalServiceExport
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "matching member namespace",
+			export: &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-member-member-1"},
+				Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+					ServiceReference: fleetnetv1alpha1.ExportedObjectReference{ClusterID: "member-1"},
+				},
+			},
+			want: "member-1",
+		},
+		{
+			name: "namespace identity overrides forged cluster ID",
+			export: &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-member-member-1"},
+				Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+					ServiceReference: fleetnetv1alpha1.ExportedObjectReference{ClusterID: "member-2"},
+				},
+			},
+			want: "member-1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := clusterIDForInternalServiceExport(tt.export)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("clusterIDForInternalServiceExport() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("clusterIDForInternalServiceExport() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsValidTrafficManagerEndpoint(t *testing.T) {
 	tests := []struct {
 		name    string

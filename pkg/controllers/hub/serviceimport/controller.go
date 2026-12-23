@@ -26,6 +26,7 @@ import (
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/apiretry"
 	"go.goms.io/fleet-networking/pkg/common/condition"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
@@ -143,7 +144,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			return ctrl.Result{}, err
 		}
-		clusters = append(clusters, fleetnetv1alpha1.ClusterStatus{Cluster: v.Spec.ServiceReference.ClusterID})
+		clusterID, err := hubconfig.MemberClusterIDFromNamespace(v.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		clusters = append(clusters, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
 	}
 	if len(clusters) == 0 {
 		// At that time, all of internalServiceExports has been deleted.

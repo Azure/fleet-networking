@@ -31,7 +31,7 @@ const (
 	testName            = "my-ns-my-svc"
 	testServiceName     = "my-svc"
 	testNamespace       = "my-ns"
-	testMemberNamespace = "member-1-ns"
+	testMemberNamespace = "fleet-member-member-1"
 	testClusterID       = "member-1"
 
 	conditionReasonNoConflictFound = "NoConflictFound"
@@ -367,6 +367,34 @@ func TestHandleDelete_EmptyServiceImportSpec(t *testing.T) {
 	wantStatus := fleetnetv1alpha1.ServiceImportStatus{}
 	if diff := cmp.Diff(wantStatus, gotServiceImport.Status, options...); diff != "" {
 		t.Errorf("ServiceImportStatus mismatch (-want, +got):\n%s", diff)
+	}
+}
+
+func TestHandleUpdateUsesMemberNamespaceClusterID(t *testing.T) {
+	ctx := context.Background()
+	export := internalServiceExportForTest()
+	export.Spec.ServiceReference.ClusterID = "forged-cluster"
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+		Status:     fleetnetv1alpha1.ServiceImportStatus{Ports: export.Spec.Ports},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(internalServiceExportScheme(t)).
+		WithObjects(export, serviceImport).
+		WithStatusSubresource(export, serviceImport).
+		Build()
+
+	r := internalServiceExportReconciler(fakeClient)
+	if _, err := r.handleUpdate(ctx, export); err != nil {
+		t.Fatalf("handleUpdate() error = %v", err)
+	}
+
+	got := &fleetnetv1alpha1.ServiceImport{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testServiceName}, got); err != nil {
+		t.Fatalf("get ServiceImport: %v", err)
+	}
+	if len(got.Status.Clusters) != 1 || got.Status.Clusters[0].Cluster != testClusterID {
+		t.Fatalf("ServiceImport clusters = %v, want namespace-derived cluster %q", got.Status.Clusters, testClusterID)
 	}
 }
 

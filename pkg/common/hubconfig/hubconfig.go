@@ -119,3 +119,12 @@ func FetchMemberClusterNamespace() (string, error) {
 	}
 	return fmt.Sprintf(HubNamespaceNameFormat, mcName), nil
 }
+
+// MemberClusterIDFromNamespace returns the member cluster ID encoded in its reserved hub namespace.
+func MemberClusterIDFromNamespace(namespace string) (string, error) {
+	clusterID, found := strings.CutPrefix(namespace, HubNamespacePrefix)
+	if !found || clusterID == "" {
+		return "", fmt.Errorf("namespace %q is not a valid member cluster namespace", namespace)
+	}
+	return clusterID, nil
+}

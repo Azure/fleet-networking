@@ -193,3 +193,26 @@ func TestFetchMemberClusterNamespace(t *testing.T) {
 		})
 	}
 }
+
+func TestMemberClusterIDFromNamespace(t *testing.T) {
+	tests := []struct {
+		namespace string
+		want      string
+		wantErr   bool
+	}{
+		{namespace: "fleet-member-member-a", want: "member-a"},
+		{namespace: "fleet-member-", wantErr: true},
+		{namespace: "member-a", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.namespace, func(t *testing.T) {
+			got, err := MemberClusterIDFromNamespace(tt.namespace)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("MemberClusterIDFromNamespace() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("MemberClusterIDFromNamespace() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

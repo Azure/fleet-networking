@@ -53,6 +53,7 @@ var _ = Describe("EndpointSliceImport admission", func() {
 		}
 		hub := newWriter("system:serviceaccount:custom-system:custom-hub-sa")
 		member := newWriter("system:serviceaccount:custom-system:member-agent")
+		namespaceController := newWriter("system:kube-controller-manager")
 		source := ipv4EndpointSliceExport()
 		source.Namespace = hubNSForMemberC
 		source.UID = "source-uid"
@@ -87,6 +88,15 @@ var _ = Describe("EndpointSliceImport admission", func() {
 		Expect(member.Update(ctx, forged)).To(MatchError(ContainSubstring(denial)))
 		setEndpointSliceImportSource(obj, source)
 		Expect(hub.Update(ctx, obj)).To(Succeed())
+
+		forgedSpec := obj.DeepCopy()
+		forgedSpec.Spec.Endpoints[0].Addresses[0] = "192.0.2.1"
+		Expect(member.Update(ctx, forgedSpec)).To(MatchError(ContainSubstring(denial)))
+		Expect(hub.Update(ctx, forgedSpec)).To(Succeed())
+		obj = forgedSpec
+		Expect(member.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring(denial)))
+		Expect(hub.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(Succeed())
+		Expect(namespaceController.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(Succeed())
 
 		patch := client.RawPatch(types.MergePatchType,
 			[]byte(`{"metadata":{"annotations":{"`+endpointSliceImportSourceUIDAnnotation+`":"changed"}}}`))
