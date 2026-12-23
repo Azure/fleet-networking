@@ -986,6 +986,11 @@ func (r *Reconciler) handleInternalServiceExportEvent(ctx context.Context, objec
 	if !ok {
 		return
 	}
+	clusterID, err := clusterIDForInternalServiceExport(internalServiceExport)
+	if err != nil {
+		klog.ErrorS(err, "Failed to get member cluster ID from internalServiceExport namespace", "internalServiceExport", klog.KObj(internalServiceExport))
+		return
+	}
 
 	serviceImport := &fleetnetv1alpha1.ServiceImport{}
 	serviceImportName := types.NamespacedName{Namespace: internalServiceExport.Spec.ServiceReference.Namespace, Name: internalServiceExport.Spec.ServiceReference.Name}
@@ -1003,7 +1008,7 @@ func (r *Reconciler) handleInternalServiceExportEvent(ctx context.Context, objec
 		// serviceExport status.
 		// For the first case, when the processing is finished, serviceImport will be updated so that this controller
 		// will be triggered again.
-		if cs.Cluster == internalServiceExport.Spec.ServiceReference.ClusterID {
+		if cs.Cluster == clusterID {
 			r.handleServiceImportEvent(ctx, serviceImport, q)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
@@ -53,7 +54,8 @@ var _ = Describe("EndpointSliceImport admission", func() {
 		}
 		hub := newWriter("system:serviceaccount:custom-system:custom-hub-sa")
 		member := newWriter("system:serviceaccount:custom-system:member-agent")
-		namespaceController := newWriter("system:kube-controller-manager")
+		clusterController := newWriter("system:kube-controller-manager")
+		namespaceController := newWriter("system:serviceaccount:kube-system:namespace-controller")
 		source := ipv4EndpointSliceExport()
 		source.Namespace = hubNSForMemberC
 		source.UID = "source-uid"
@@ -93,8 +95,12 @@ var _ = Describe("EndpointSliceImport admission", func() {
 		forgedSpec.Spec.Endpoints[0].Addresses[0] = "192.0.2.1"
 		Expect(member.Update(ctx, forgedSpec)).To(MatchError(ContainSubstring(denial)))
 		Expect(hub.Update(ctx, forgedSpec)).To(Succeed())
+		forgedControllerSpec := forgedSpec.DeepCopy()
+		forgedControllerSpec.Spec.Endpoints[0].Addresses[0] = "192.0.2.2"
+		Expect(namespaceController.Update(ctx, forgedControllerSpec)).To(MatchError(ContainSubstring(denial)))
 		obj = forgedSpec
 		Expect(member.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring(denial)))
+		Expect(clusterController.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring(denial)))
 		Expect(hub.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(Succeed())
 		Expect(namespaceController.Delete(ctx, obj.DeepCopy(), client.DryRunAll)).To(Succeed())
 
@@ -108,6 +114,14 @@ var _ = Describe("EndpointSliceImport admission", func() {
 		obj.Finalizers = []string{"networking.fleet.azure.com/endpointsliceimport-cleanup"}
 		obj.Annotations[metrics.MetricsAnnotationLastObservedGeneration] = "1"
 		Expect(member.Update(ctx, obj)).To(Succeed())
+		forgedOwnerReferences := obj.DeepCopy()
+		forgedOwnerReferences.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "v1",
+			Kind:       "ConfigMap",
+			Name:       "unrelated",
+			UID:        types.UID("unrelated"),
+		}}
+		Expect(member.Update(ctx, forgedOwnerReferences)).To(MatchError(ContainSubstring(denial)))
 		obj.Finalizers = nil
 		Expect(member.Update(ctx, obj)).To(Succeed())
 	})

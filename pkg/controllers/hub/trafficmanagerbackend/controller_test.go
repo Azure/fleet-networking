@@ -6,13 +6,19 @@ Licensed under the MIT license.
 package trafficmanagerbackend
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/trafficmanager/armtrafficmanager"
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
@@ -88,6 +94,54 @@ func TestClusterIDForInternalServiceExport(t *testing.T) {
 				t.Errorf("clusterIDForInternalServiceExport() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHandleInternalServiceExportEventUsesNamespaceClusterID(t *testing.T) {
+	ctx := context.Background()
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: "service", Namespace: "work"},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-1"}},
+		},
+	}
+	backend := &fleetnetv1beta1.TrafficManagerBackend{
+		ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "work"},
+		Spec: fleetnetv1beta1.TrafficManagerBackendSpec{
+			Backend: fleetnetv1beta1.TrafficManagerBackendRef{Name: "service"},
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := fleetnetv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add alpha API scheme: %v", err)
+	}
+	if err := fleetnetv1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add beta API scheme: %v", err)
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(serviceImport, backend).
+		WithIndex(&fleetnetv1beta1.TrafficManagerBackend{}, trafficManagerBackendBackendFieldKey, func(object client.Object) []string {
+			return []string{object.(*fleetnetv1beta1.TrafficManagerBackend).Spec.Backend.Name}
+		}).
+		Build()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer queue.ShutDown()
+
+	export := &fleetnetv1alpha1.InternalServiceExport{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "fleet-member-member-1"},
+		Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+			ServiceReference: fleetnetv1alpha1.ExportedObjectReference{
+				ClusterID: "forged-member",
+				Namespace: "work",
+				Name:      "service",
+			},
+		},
+	}
+	r := &Reconciler{Client: fakeClient}
+	r.handleInternalServiceExportEvent(ctx, export, queue)
+	if queue.Len() != 1 {
+		t.Fatalf("queued reconciliations = %d, want 1 for namespace-derived cluster ID", queue.Len())
 	}
 }
 

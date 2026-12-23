@@ -24,6 +24,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
@@ -281,6 +282,17 @@ func TestHandleDelete(t *testing.T) {
 			objects := []client.Object{internalSvcExportObj}
 			if tc.serviceImport != nil {
 				objects = append(objects, tc.serviceImport)
+				for _, cluster := range tc.serviceImport.Status.Clusters {
+					if cluster.Cluster == testClusterID {
+						continue
+					}
+					otherExport := internalServiceExportForTest()
+					otherExport.Namespace = fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster)
+					otherExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+					otherExport.Spec.Ports = tc.serviceImport.Status.Ports
+					otherExport.Spec.ServiceReference.ClusterID = cluster.Cluster
+					objects = append(objects, otherExport)
+				}
 			}
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(internalServiceExportScheme(t)).
@@ -319,6 +331,40 @@ func TestHandleDelete(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHandleDeleteRebuildsLegacyClusterMembership(t *testing.T) {
+	ctx := context.Background()
+	export := internalServiceExportForTest()
+	export.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+	now := metav1.Now()
+	export.DeletionTimestamp = &now
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    export.Spec.Ports,
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "legacy-member-id"}},
+			Type:     fleetnetv1alpha1.ClusterSetIP,
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(internalServiceExportScheme(t)).
+		WithObjects(export, serviceImport).
+		WithStatusSubresource(export, serviceImport).
+		Build()
+
+	r := internalServiceExportReconciler(fakeClient)
+	if _, err := r.handleDelete(ctx, export); err != nil {
+		t.Fatalf("handleDelete() error = %v", err)
+	}
+
+	got := &fleetnetv1alpha1.ServiceImport{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testServiceName}, got); err != nil {
+		t.Fatalf("get ServiceImport: %v", err)
+	}
+	if !cmp.Equal(got.Status, fleetnetv1alpha1.ServiceImportStatus{}) {
+		t.Fatalf("ServiceImport status = %+v, want empty after removing the last legacy member", got.Status)
 	}
 }
 
@@ -956,6 +1002,17 @@ func TestHandleUpdate(t *testing.T) {
 			objects := []client.Object{tc.internalSvcExport}
 			if tc.serviceImport != nil {
 				objects = append(objects, tc.serviceImport)
+				for _, cluster := range tc.serviceImport.Status.Clusters {
+					if cluster.Cluster == testClusterID {
+						continue
+					}
+					otherExport := internalServiceExportForTest()
+					otherExport.Namespace = fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster)
+					otherExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+					otherExport.Spec.Ports = tc.serviceImport.Status.Ports
+					otherExport.Spec.ServiceReference.ClusterID = cluster.Cluster
+					objects = append(objects, otherExport)
+				}
 			}
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(internalServiceExportScheme(t)).

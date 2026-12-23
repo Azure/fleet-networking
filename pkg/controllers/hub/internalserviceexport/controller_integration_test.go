@@ -294,9 +294,10 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 
 	Context("Updating existing internalServiceExport", func() {
 		var serviceImport fleetnetv1alpha1.ServiceImport
-		var internalServiceExportA *fleetnetv1alpha1.InternalServiceExport
+		var internalServiceExportA, internalServiceExportOther *fleetnetv1alpha1.InternalServiceExport
 
 		BeforeEach(func() {
+			internalServiceExportOther = nil
 			By("Creating serviceImport")
 			serviceImport = fleetnetv1alpha1.ServiceImport{
 				ObjectMeta: metav1.ObjectMeta{
@@ -308,6 +309,14 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 		})
 
 		AfterEach(func() {
+			if internalServiceExportOther != nil {
+				By("Deleting the other internalServiceExport")
+				Expect(k8sClient.Delete(ctx, internalServiceExportOther)).Should(Succeed())
+				Eventually(func() bool {
+					key := types.NamespacedName{Namespace: testMemberClusterB, Name: internalServiceExportOther.Name}
+					return errors.IsNotFound(k8sClient.Get(ctx, key, internalServiceExportOther))
+				}, timeout, interval).Should(BeTrue())
+			}
 			By("Deleting serviceImport if exists")
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &serviceImport))).Should(Succeed())
 		})
@@ -318,12 +327,24 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 				Ports: importServicePorts,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
-						Cluster: "other-cluster",
+						Cluster: "member-2",
 					},
 				},
 				Type: fleetnetv1alpha1.ClusterSetIP,
 			}
 			Expect(k8sClient.Status().Update(ctx, &serviceImport)).Should(Succeed())
+
+			By("Creating the other internalServiceExport")
+			internalServiceExportOther = &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "other-service-export",
+					Namespace:  testMemberClusterB,
+					Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+				},
+				Spec: internalServiceExportSpec,
+			}
+			internalServiceExportOther.Spec.ServiceReference.ClusterID = "member-2"
+			Expect(k8sClient.Create(ctx, internalServiceExportOther)).Should(Succeed())
 
 			By("Creating internalServiceExport")
 			internalServiceExportA = &fleetnetv1alpha1.InternalServiceExport{
@@ -341,7 +362,7 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 					Ports: importServicePorts,
 					Clusters: []fleetnetv1alpha1.ClusterStatus{
 						{
-							Cluster: "other-cluster",
+							Cluster: "member-2",
 						},
 						{
 							Cluster: testClusterID,
@@ -384,7 +405,7 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 					Ports: importServicePorts,
 					Clusters: []fleetnetv1alpha1.ClusterStatus{
 						{
-							Cluster: "other-cluster",
+							Cluster: "member-2",
 						},
 					},
 					Type: fleetnetv1alpha1.ClusterSetIP,
@@ -410,13 +431,26 @@ var _ = Describe("Test InternalServiceExport Controller", func() {
 				},
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
-						Cluster: "other-cluster",
+						Cluster: "member-2",
 					},
 				},
 				Type: fleetnetv1alpha1.ClusterSetIP,
 			}
 			serviceImportStatus := serviceImport.Status.DeepCopy()
 			Expect(k8sClient.Status().Update(ctx, &serviceImport)).Should(Succeed())
+
+			By("Creating the other internalServiceExport")
+			internalServiceExportOther = &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "other-service-export",
+					Namespace:  testMemberClusterB,
+					Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+				},
+				Spec: internalServiceExportSpec,
+			}
+			internalServiceExportOther.Spec.ServiceReference.ClusterID = "member-2"
+			internalServiceExportOther.Spec.Ports = serviceImport.Status.Ports
+			Expect(k8sClient.Create(ctx, internalServiceExportOther)).Should(Succeed())
 
 			By("Creating internalServiceExport")
 			internalServiceExportA = &fleetnetv1alpha1.InternalServiceExport{

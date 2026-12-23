@@ -127,3 +127,23 @@ focused `go vet`, and `git diff --check` passed. No managed Fleet rollout was te
 The user chose to keep temporary name-only adoption in normal reconciliation and remove it
 later, accepting the LIST-to-update race and the lack of historical provenance. The admission
 policy stays. Adoption still requires an accepted exporter and exactly one same-name export.
+
+## PR #482 additional review follow-up
+
+The user approved addressing all four new review comments.
+
+1. [x] Require member ownerReferences to remain unchanged; exempt only the kube-system namespace-controller identity for DELETE.
+2. [x] Rebuild ServiceImport membership from eligible exports in known member namespaces so legacy IDs are removed during normal reconciliation.
+3. [x] Use namespace-derived cluster identity in the Traffic Manager export event handler.
+4. [x] Add admission, legacy-deletion, and event-handler regression coverage; run focused controller and chart checks.
+
+Plan: track membership by listing exports in namespaces derived from current ServiceImport members plus the export being reconciled, then retain only active exports whose service and ports match the import. Rebuild during both update and deletion so pre-upgrade IDs cannot linger.
+
+Changed files: the hub admission policy and chart README; InternalServiceExport membership reconciliation and unit/envtest coverage; Traffic Manager event handling and regression coverage; this breadcrumb.
+
+Validation passed:
+
+- Full envtest-backed packages: `internalserviceexport`, `trafficmanagerbackend`, and `endpointsliceexport` (including admission policy checks).
+- `go vet` and configured `golangci-lint` on all three packages.
+- `go test -tags=helm ./test/helm` and `helm lint charts/hub-net-controller-manager`.
+- `git diff --check`.

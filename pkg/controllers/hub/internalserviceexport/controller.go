@@ -9,6 +9,7 @@ package internalserviceexport
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -93,11 +95,6 @@ func (r *Reconciler) handleDelete(ctx context.Context, internalServiceExport *fl
 
 	internalServiceExportKObj := klog.KObj(internalServiceExport)
 	klog.V(2).InfoS("Removing internalServiceExport", "internalServiceExport", internalServiceExportKObj)
-	clusterID, err := hubconfig.MemberClusterIDFromNamespace(internalServiceExport.Namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
 	// get serviceImport
 	serviceImport := &fleetnetv1alpha1.ServiceImport{}
 	serviceImportName := types.NamespacedName{Namespace: internalServiceExport.Spec.ServiceReference.Namespace, Name: internalServiceExport.Spec.ServiceReference.Name}
@@ -119,34 +116,80 @@ func (r *Reconciler) handleDelete(ctx context.Context, internalServiceExport *fl
 	}
 
 	oldStatus := serviceImport.Status.DeepCopy()
-	removeClusterFromServiceImportStatus(serviceImport, clusterID)
+	if err := r.rebuildServiceImportClusters(ctx, serviceImport, internalServiceExport); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.updateServiceImportStatus(ctx, serviceImport, oldStatus); err != nil {
 		return ctrl.Result{}, err
 	}
 	return r.removeFinalizer(ctx, internalServiceExport)
 }
 
-func removeClusterFromServiceImportStatus(serviceImport *fleetnetv1alpha1.ServiceImport, clusterID string) {
-	var updatedClusters []fleetnetv1alpha1.ClusterStatus
-	for _, c := range serviceImport.Status.Clusters {
-		if c.Cluster != clusterID {
-			updatedClusters = append(updatedClusters, c)
+// Rebuild membership from hub object metadata because older statuses may contain member-supplied cluster IDs.
+func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, currentExport *fleetnetv1alpha1.InternalServiceExport) error {
+	namespaces := make([]string, 0, len(serviceImport.Status.Clusters)+1)
+	seenNamespaces := make(map[string]struct{}, len(serviceImport.Status.Clusters)+1)
+	addNamespace := func(namespace string) {
+		if _, exists := seenNamespaces[namespace]; !exists {
+			seenNamespaces[namespace] = struct{}{}
+			namespaces = append(namespaces, namespace)
 		}
 	}
-	if len(updatedClusters) == 0 {
+	for _, cluster := range serviceImport.Status.Clusters {
+		if len(validation.IsDNS1123Label(cluster.Cluster)) == 0 {
+			addNamespace(fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster))
+		}
+	}
+	addNamespace(currentExport.Namespace)
+
+	clusterIDs := make([]fleetnetv1alpha1.ClusterStatus, 0, len(namespaces))
+	seenClusters := make(map[string]struct{}, len(namespaces))
+	addExport := func(export *fleetnetv1alpha1.InternalServiceExport) error {
+		if export.DeletionTimestamp != nil ||
+			export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
+			export.Spec.ServiceReference.Name != serviceImport.Name ||
+			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
+			return nil
+		}
+		clusterID, err := hubconfig.MemberClusterIDFromNamespace(export.Namespace)
+		if err != nil {
+			return err
+		}
+		if _, exists := seenClusters[clusterID]; !exists {
+			seenClusters[clusterID] = struct{}{}
+			clusterIDs = append(clusterIDs, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
+		}
+		return nil
+	}
+
+	for _, namespace := range namespaces {
+		exports := &fleetnetv1alpha1.InternalServiceExportList{}
+		if err := r.List(ctx, exports, client.InNamespace(namespace)); err != nil {
+			return err
+		}
+		for i := range exports.Items {
+			export := &exports.Items[i]
+			if export.Namespace == currentExport.Namespace && export.Name == currentExport.Name {
+				continue
+			}
+			if !controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer) {
+				continue
+			}
+			if err := addExport(export); err != nil {
+				return err
+			}
+		}
+	}
+	if err := addExport(currentExport); err != nil {
+		return err
+	}
+
+	if len(clusterIDs) == 0 {
 		serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{}
 	} else {
-		serviceImport.Status.Clusters = updatedClusters
+		serviceImport.Status.Clusters = clusterIDs
 	}
-}
-
-func addClusterToServiceImportStatus(serviceImport *fleetnetv1alpha1.ServiceImport, clusterID string) {
-	for _, c := range serviceImport.Status.Clusters {
-		if c.Cluster == clusterID {
-			return
-		}
-	}
-	serviceImport.Status.Clusters = append(serviceImport.Status.Clusters, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
+	return nil
 }
 
 func (r *Reconciler) updateServiceImportStatus(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, oldStatus *fleetnetv1alpha1.ServiceImportStatus) error {
@@ -196,10 +239,6 @@ func (r *Reconciler) updateInternalServiceExportStatus(ctx context.Context, inte
 
 func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fleetnetv1alpha1.InternalServiceExport) (ctrl.Result, error) {
 	internalServiceExportKObj := klog.KObj(internalServiceExport)
-	clusterID, err := hubconfig.MemberClusterIDFromNamespace(internalServiceExport.Namespace)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	// get serviceImport
 	serviceImport := &fleetnetv1alpha1.ServiceImport{}
 	serviceImportName := types.NamespacedName{Namespace: internalServiceExport.Spec.ServiceReference.Namespace, Name: internalServiceExport.Spec.ServiceReference.Name}
@@ -234,7 +273,9 @@ func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fl
 	// To simplify the implementation, we compare the whole ports structure.
 	// TODO, change to compare the ports by ignoring the order and protocol and port are the map keys.
 	if !equality.Semantic.DeepEqual(serviceImport.Status.Ports, internalServiceExport.Spec.Ports) {
-		removeClusterFromServiceImportStatus(serviceImport, clusterID)
+		if err := r.rebuildServiceImportClusters(ctx, serviceImport, internalServiceExport); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.updateServiceImportStatus(ctx, serviceImport, oldStatus); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -248,7 +289,9 @@ func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fl
 		return ctrl.Result{}, r.updateInternalServiceExportStatus(ctx, internalServiceExport, true)
 	}
 
-	addClusterToServiceImportStatus(serviceImport, clusterID)
+	if err := r.rebuildServiceImportClusters(ctx, serviceImport, internalServiceExport); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.updateServiceImportStatus(ctx, serviceImport, oldStatus); err != nil {
 		return ctrl.Result{}, err
 	}
