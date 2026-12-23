@@ -312,10 +312,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			var createOrUpdateErr error
 			op, createOrUpdateErr = controllerutil.CreateOrUpdate(ctx, r.HubClient, endpointSliceImport, func() error {
+				if endpointSliceImport.DeletionTimestamp != nil {
+					// Leave the import unchanged and retry once deletion has had time to finish.
+					hasConflict = true
+					return nil
+				}
 				// Re-verify ownership against the latest copy of an existing EndpointSliceImport; the update is
 				// guarded by its resource version, so it cannot race with a change of ownership.
 				if endpointSliceImport.ResourceVersion != "" && matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) == sourceMismatch {
-					if !isLegacyEndpointSliceImport(endpointSliceImport) || endpointSliceImport.DeletionTimestamp != nil {
+					if !isLegacyEndpointSliceImport(endpointSliceImport) {
 						return errEndpointSliceImportConflict
 					}
 					if err := r.checkLegacyEndpointSliceImportSource(ctx, endpointSliceExport); err != nil {
