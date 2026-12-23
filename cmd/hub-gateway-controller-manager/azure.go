@@ -38,7 +38,7 @@ func (p afdProviders) validate() error {
 
 func initAzureProviders(cloudConfig *azure.CloudConfig) (afdProviders, error) {
 	if cloudConfig == nil {
-		return afdProviders{}, fmt.Errorf("Azure cloud configuration is required")
+		return afdProviders{}, fmt.Errorf("azure cloud configuration is required")
 	}
 	authProvider, err := azclient.NewAuthProvider(&cloudConfig.ARMClientConfig, &cloudConfig.AzureAuthConfig)
 	if err != nil {

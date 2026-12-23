@@ -48,7 +48,7 @@ func TestGatewaySetupRequiresDependencies(t *testing.T) {
 			tt.remove(&r)
 			// A nil manager verifies dependencies are checked before controller registration.
 			err := r.SetupWithManager(nil)
-			if err == nil || !strings.Contains(err.Error(), "Kubernetes client, AFD cleanup provider, HTTP provisioner and uncached API reader are required") {
+			if err == nil || !strings.Contains(err.Error(), "kubernetes client, AFD cleanup provider, HTTP provisioner and uncached API reader are required") {
 				t.Fatalf("SetupWithManager error = %v, want missing Gateway dependencies", err)
 			}
 		})

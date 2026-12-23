@@ -476,7 +476,7 @@ func TestExportServicePrivateOriginTransitions(t *testing.T) {
 			got := &fleetnetv1alpha1.InternalServiceExport{}
 			getErr := hub.Get(context.Background(), key, got)
 			if service.UID == types.UID("replacement-service") {
-				if !apierrors.IsNotFound(getErr) || result != (ctrl.Result{Requeue: true}) {
+				if !apierrors.IsNotFound(getErr) || result != (ctrl.Result{RequeueAfter: time.Second}) {
 					t.Fatalf("old Service identity was reused: %#v, %v", got, result)
 				}
 				return

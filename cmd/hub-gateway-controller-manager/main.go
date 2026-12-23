@@ -219,7 +219,7 @@ func loadAFDConfiguration(cloudConfigPath string) (*azure.CloudConfig, error) {
 		return nil, err
 	}
 	if cloudConfig.SubscriptionID == "" {
-		return nil, errors.New("Azure subscription ID must be configured")
+		return nil, errors.New("azure subscription ID must be configured")
 	}
 	cloudConfig.SetUserAgent("fleet-hub-gateway-controller-manager")
 	return cloudConfig, nil

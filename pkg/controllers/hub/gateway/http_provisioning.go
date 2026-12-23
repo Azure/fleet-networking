@@ -81,7 +81,7 @@ func (r *Reconciler) applyHTTPPreviewStatus(ctx context.Context, gateway *gatewa
 			_, err = r.boundOwner(current, staging.owner.HubUID)
 		}
 		if err == nil && !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
-			err = fmt.Errorf("Gateway cleanup ownership was lost during HTTP provisioning")
+			err = fmt.Errorf("gateway cleanup ownership was lost during HTTP provisioning")
 		}
 		if err != nil {
 			setHTTPPreviewStatus(gateway, false, "AFD ready evidence is no longer current: "+err.Error())

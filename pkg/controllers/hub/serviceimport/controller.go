@@ -149,7 +149,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// At that time, all of internalServiceExports has been deleted.
 		// need to redo the Reconcile to pick new ports spec
 		klog.V(2).InfoS("Requeue the request to resolve the spec", "serviceImport", serviceImportKRef)
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	for _, v := range change.conflict {
 		klog.V(3).InfoS("Marking internalServiceExport status as Conflict", "serviceImport", serviceImportKRef, "internalServiceExport", klog.KObj(v))

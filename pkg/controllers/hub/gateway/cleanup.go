@@ -69,7 +69,7 @@ func (r *Reconciler) finalize(ctx context.Context, gateway *gatewayv1.Gateway) (
 			return err
 		}
 		if currentOwner != owner {
-			return fmt.Errorf("Gateway scope binding changed during cleanup")
+			return fmt.Errorf("gateway scope binding changed during cleanup")
 		}
 		before := current.DeepCopy()
 		controllerutil.RemoveFinalizer(&current, objectmeta.GatewayAFDCleanupFinalizer)

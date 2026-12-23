@@ -349,7 +349,7 @@ func resolveRouteAttachments(gateway *gatewayv1.Gateway, route *gatewayv1.HTTPRo
 // Watch backends directly: readiness may change while HTTPRoute refs remain valid.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Client == nil || r.ProfileCleanup == nil || r.HTTPProvisioner == nil || r.APIReader == nil {
-		return fmt.Errorf("Kubernetes client, AFD cleanup provider, HTTP provisioner and uncached API reader are required to register Gateway controller")
+		return fmt.Errorf("kubernetes client, AFD cleanup provider, HTTP provisioner and uncached API reader are required to register Gateway controller")
 	}
 	if r.GraphStager != nil {
 		return fmt.Errorf("disabled-only staging and full HTTP provisioning cannot both be configured")

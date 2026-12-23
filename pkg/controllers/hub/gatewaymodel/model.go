@@ -287,7 +287,7 @@ func clone(model GlobalGateway) GlobalGateway {
 
 func validate(model GlobalGateway) error {
 	if model.Namespace == "" || model.Name == "" {
-		return fmt.Errorf("Gateway identity requires namespace and name")
+		return fmt.Errorf("gateway identity requires namespace and name")
 	}
 
 	listeners := make(map[string]Listener, len(model.Listeners))

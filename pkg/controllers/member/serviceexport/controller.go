@@ -345,7 +345,7 @@ func (r *Reconciler) exportService(ctx context.Context, svcExport *fleetnetv1bet
 		// Unexporting a Service removes the cleanup finalizer from the ServiceExport, which in normal cases
 		// will trigger another reconciliation loop automatically; for better clarity here the controller requests
 		// the new reconciliation attempt explicitly.
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case err != nil:
 		klog.ErrorS(err, "Failed to create/update InternalServiceExport",
 			"internalServiceExport", klog.KObj(&internalSvcExport),

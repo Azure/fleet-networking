@@ -94,7 +94,7 @@ func TestNormalize_RejectsInvalidModels(t *testing.T) {
 		change  func(*GlobalGateway)
 		wantErr string
 	}{
-		{"missing Gateway identity", func(m *GlobalGateway) { m.Namespace = "" }, "Gateway identity"},
+		{"missing Gateway identity", func(m *GlobalGateway) { m.Namespace = "" }, "gateway identity"},
 		{"duplicate listener", func(m *GlobalGateway) { m.Listeners = append(m.Listeners, m.Listeners[0]) }, "duplicate listener"},
 		{"missing listener identity", func(m *GlobalGateway) { m.Listeners[0].Name = "" }, "listener name"},
 		{"duplicate route", func(m *GlobalGateway) { m.Routes = append(m.Routes, m.Routes[0]) }, "duplicate route"},
