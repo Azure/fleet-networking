@@ -27,6 +27,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/apiretry"
+	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
@@ -302,7 +303,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// len(endpointSliceImportsToCreateOrUpdate) is at most 1. However, this behavior is subject to change as fleet
 	// networking evolves, and for future compatibility reasons, the function assumes that a Service might have been
 	// imported to multiple clusters.
+	sourceAccepted := false
+	for _, cluster := range svcImport.Status.Clusters {
+		if endpointSliceExport.Namespace == fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster) {
+			sourceAccepted = true
+			break
+		}
+	}
 	for idx := range endpointSlicesImportsToCreateOrUpdate {
+		if !sourceAccepted {
+			klog.V(2).InfoS("EndpointSliceExport source is not accepted by ServiceImport; skipping distribution",
+				"serviceImport", svcImportRef, "endpointSliceExport", endpointSliceExportRef)
+			break
+		}
 		key := client.ObjectKeyFromObject(endpointSlicesImportsToCreateOrUpdate[idx])
 		klog.V(4).InfoS("Create/update endpointSliceImport",
 			"endpointSliceImport", key,

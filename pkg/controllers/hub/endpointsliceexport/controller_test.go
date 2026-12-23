@@ -32,11 +32,11 @@ import (
 
 const (
 	hubNSForMemberA         = "fleet-member-bravelion"
-	clusterIDForMemberA     = "0"
+	clusterIDForMemberA     = "bravelion"
 	hubNSForMemberB         = "fleet-member-highflyingcat"
-	clusterIDForMemberB     = "1"
+	clusterIDForMemberB     = "highflyingcat"
 	hubNSForMemberC         = "fleet-member-singingbutterfly"
-	clusterIDForMemberC     = "2"
+	clusterIDForMemberC     = "singingbutterfly"
 	memberUserNS            = "work"
 	svcName                 = "app"
 	endpointSliceName       = "app-endpointslice"
@@ -507,6 +507,7 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 	newReconciler := func(objs ...client.Object) (*Reconciler, client.Client) {
 		fakeHubClient := fake.NewClientBuilder().
 			WithScheme(scheme.Scheme).
+			WithStatusSubresource(&fleetnetv1alpha1.ServiceImport{}).
 			WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, "metadata.name", func(o client.Object) []string {
 				return []string{o.GetName()}
 			}).
@@ -542,6 +543,62 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 			t.Fatalf("EndpointSliceImport spec mismatch (-got, +want)\n%s", cmp.Diff(endpointSliceImport.Spec, endpointSliceExport.Spec))
 		}
 	}
+
+	t.Run("unaccepted export cannot claim an absent import before the accepted exporter", func(t *testing.T) {
+		exportC := exportFrom(hubNSForMemberC, "uid-c", ipAddr)
+		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
+		r, c := newReconciler(exportC, exportAtk)
+
+		reconcile(t, r, exportAtk)
+		if err := c.Get(ctx, importBKey, &fleetnetv1alpha1.EndpointSliceImport{}); !errors.IsNotFound(err) {
+			t.Fatalf("EndpointSliceImport Get(B), got %v, want NotFound", err)
+		}
+		reconcile(t, r, exportC)
+		wantSource(t, getImportB(t, c), exportC)
+	})
+
+	t.Run("unaccepted export cannot update an existing import", func(t *testing.T) {
+		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
+		existing := ownedEndpointSliceImport(hubNSForMemberB, exportAtk)
+		existing.Spec.Endpoints = []fleetnetv1alpha1.Endpoint{{Addresses: []string{ipAddr}}}
+		r, c := newReconciler(exportAtk, existing)
+		before := getImportB(t, c)
+
+		reconcile(t, r, exportAtk)
+		if diff := cmp.Diff(before, getImportB(t, c)); diff != "" {
+			t.Fatalf("unaccepted export modified import (-before, +after):\n%s", diff)
+		}
+	})
+
+	t.Run("export can distribute after its cluster is accepted", func(t *testing.T) {
+		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
+		r, c := newReconciler(exportAtk)
+		reconcile(t, r, exportAtk)
+
+		svc := &fleetnetv1alpha1.ServiceImport{}
+		svcKey := types.NamespacedName{Namespace: memberUserNS, Name: svcName}
+		if err := c.Get(ctx, svcKey, svc); err != nil {
+			t.Fatalf("ServiceImport Get(), got %v, want no error", err)
+		}
+		svc.Status.Clusters = append(svc.Status.Clusters, fleetnetv1alpha1.ClusterStatus{Cluster: "atk"})
+		if err := c.Status().Update(ctx, svc); err != nil {
+			t.Fatalf("ServiceImport Status Update(), got %v, want no error", err)
+		}
+		reconcile(t, r, exportAtk)
+		wantSource(t, getImportB(t, c), exportAtk)
+	})
+
+	t.Run("unaccepted export cannot adopt a legacy import", func(t *testing.T) {
+		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
+		existing := legacyEndpointSliceImport(hubNSForMemberB, exportAtk.Spec)
+		r, c := newReconciler(exportAtk, existing)
+		before := getImportB(t, c)
+
+		reconcile(t, r, exportAtk)
+		if diff := cmp.Diff(before, getImportB(t, c)); diff != "" {
+			t.Fatalf("unaccepted export adopted import (-before, +after):\n%s", diff)
+		}
+	})
 
 	t.Run("colliding export cannot overwrite or withdraw another export's import; owner can update and withdraw", func(t *testing.T) {
 		exportC := exportFrom(hubNSForMemberC, "uid-c", ipAddr)
