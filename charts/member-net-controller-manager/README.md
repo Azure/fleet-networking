@@ -115,7 +115,7 @@ helm upgrade member-net-controller-manager ./charts/member-net-controller-manage
 | affinity | The node affinity to use for pod scheduling | `{}` |
 | tolerations | The toleration to use for pod scheduling | `[]` |
 | enableTrafficManagerFeature | Set to true to enable the Azure Traffic Manager feature. | `false` |
-| enablePrivateLinkOriginDiscovery | Discover ILB/PLS origins for Zero-Public-Exposure Ingress independently of Traffic Manager. | `false` |
+| enablePrivateLinkOriginDiscovery | Discover ILB/PLS origins and approve matching AFD Private Link requests for Zero-Public-Exposure Ingress independently of Traffic Manager. | `false` |
 | enableNetworkingFeatures | Set to true to enable Networking Controllers on member cluster. | `true` |
 | azureCloudConfig | The Azure cloud provider configuration | **required if Traffic Manager or private-origin discovery is enabled** |
 
@@ -183,7 +183,38 @@ resource-group scopes:
 - `Microsoft.Network/loadBalancers/read`
 - `Microsoft.Network/privateLinkServices/read`
 
-No Azure write or private endpoint approval permission is required for discovery.
+### Automatic AFD Private Link approval
+
+When private-origin discovery is enabled, the member controller automatically
+approves matching AFD Private Link requests on the PLS it discovered for each
+exported Service. There is no separate setting. Existing installations with
+discovery enabled need the scoped approval permissions below when upgrading.
+
+The hub Gateway controller ends every AFD origin request message with an approval
+token derived from the member Service UID and PLS resource ID. The member
+recomputes the token from its own Service and re-reads the PLS before writing. It
+approves only `Pending` connections under that PLS whose description ends with the
+token. It never changes `Approved`, `Rejected` or `Disconnected` connections or
+requests without the token, including requests created before this feature. Pending
+requests without the token still require manual approval. Disabling discovery
+stops new approvals; it does not revoke existing connections.
+
+The token is a reusable approval capability, not proof of AFD ownership. It is not
+exposed through public hostnames, but Azure readers can obtain it from AFD origin
+`requestMessage` fields or Pending PLS connection descriptions. It can also be
+computed by anyone who can read the member Service UID, including member cluster
+readers and hub readers of InternalServiceExports. Enable approval only where all
+of these principals are trusted to grant private access to the PLS.
+
+In addition to the discovery permissions above, grant the member identity these
+operations on each PLS it should approve:
+
+- `Microsoft.Network/privateLinkServices/privateEndpointConnections/read`
+- `Microsoft.Network/privateLinkServices/privateEndpointConnections/write`
+
+Approval writes are reported through `PrivateLinkApproved` and
+`PrivateLinkApprovalFailed` events on the ServiceExport. An approved PLS
+connection does not mean AFD is ready; Gateway status remains the readiness signal.
 Kubernetes permissions are the existing Service read/watch and reserved member
 namespace InternalServiceExport write permissions. Customers do not edit generated
 hub ServiceImports.

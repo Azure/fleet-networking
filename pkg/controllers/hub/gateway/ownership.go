@@ -24,7 +24,7 @@ import (
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
-var errProvisioningIntentChanged = errors.New("Gateway provisioning identity or desired intent changed")
+var errProvisioningIntentChanged = errors.New("gateway provisioning identity or desired intent changed")
 
 // prepareProvisioning persists cleanup ownership without calling Azure and
 // rechecks current intent; sequential reads are not transactional authorization.
@@ -82,7 +82,7 @@ func (r *Reconciler) prepareProvisioning(ctx context.Context, gateway *gatewayv1
 		return frontdoor.GatewayOwner{}, err
 	}
 	if !controllerutil.ContainsFinalizer(current, objectmeta.GatewayAFDCleanupFinalizer) {
-		return frontdoor.GatewayOwner{}, fmt.Errorf("Gateway cleanup finalizer was not observed after persistence")
+		return frontdoor.GatewayOwner{}, fmt.Errorf("gateway cleanup finalizer was not observed after persistence")
 	}
 	return r.boundOwner(current, hubUID)
 }

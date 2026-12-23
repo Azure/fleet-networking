@@ -53,7 +53,7 @@ func makeScopeCondition(g *gatewayv1.Gateway, subscriptionID, hubUID, group stri
 func recordedScope(g *gatewayv1.Gateway) (scopeBinding, error) {
 	c := meta.FindStatusCondition(g.Status.Conditions, scopeCondition)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != scopeVersion {
-		return scopeBinding{}, fmt.Errorf("Gateway has no verified AFD scope binding")
+		return scopeBinding{}, fmt.Errorf("gateway has no verified AFD scope binding")
 	}
 	var b scopeBinding
 	if err := json.Unmarshal([]byte(c.Message), &b); err != nil {

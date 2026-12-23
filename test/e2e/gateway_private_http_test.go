@@ -58,9 +58,6 @@ var _ = Describe("Gateway private HTTP proof", Serial, Label("afd-private-http-p
 		}
 		Expect(os.Getenv("ENABLE_GATEWAY_API")).To(Equal(privateHTTPEnabled), "Install and enable the Gateway controller first")
 		Expect(enabledNetworkingFeatures).To(BeTrue(), "Private member discovery must be enabled")
-		autoApproval := os.Getenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL")
-		Expect(autoApproval == "" || autoApproval == privateHTTPDisabled || autoApproval == privateHTTPEnabled).To(BeTrue(),
-			"ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL must be true or false")
 		waitPrivateHTTPController(ctx)
 		credential, err := azidentity.NewDefaultAzureCredential(nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -178,11 +175,7 @@ var _ = Describe("Gateway private HTTP proof", Serial, Label("afd-private-http-p
 		fmt.Fprintf(GinkgoWriter, "PLS approval checkpoint captured for %s at %s.\nCorrelated requests: %s\n",
 			roots.ProfileID, time.Now().UTC().Format(time.RFC3339Nano), privateHTTPApprovalProgress(checkpoint))
 
-		if autoApproval == privateHTTPEnabled {
-			By("temporarily approving only exact correlated E2E requests using the test caller")
-		} else {
-			fmt.Fprintln(GinkgoWriter, "Authorized PLS owners: approve only these requests now; automatic E2E approval is disabled.")
-		}
+		By("waiting for the member controllers to approve the exact correlated requests")
 		var lastApprovalProgress string
 		waitPrivateHTTPPhase(ctx, "PLS approval observation", func(ctx context.Context) error {
 			requests, err := collectPrivateHTTPApprovalRequests(ctx, services, scope, roots, service.Namespace, diagnosticPlan.PrivateLinks)
@@ -197,13 +190,7 @@ var _ = Describe("Gateway private HTTP proof", Serial, Label("afd-private-http-p
 				fmt.Fprintf(GinkgoWriter, "PLS approval progress at %s: %s\n", time.Now().UTC().Format(time.RFC3339Nano), progress)
 				lastApprovalProgress = progress
 			}
-			if err := privateHTTPApprovalsComplete(requests); err != nil {
-				if autoApproval == privateHTTPEnabled {
-					return approvePrivateHTTPRequests(ctx, services, scope, roots, service.Namespace, diagnosticPlan.PrivateLinks, checkpoint)
-				}
-				return err
-			}
-			return nil
+			return privateHTTPApprovalsComplete(requests)
 		})
 		AddReportEntry("All exact PLS approvals independently verified", time.Now().UTC().Format(time.RFC3339Nano))
 

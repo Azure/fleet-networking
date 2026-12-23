@@ -63,7 +63,7 @@ tolerations: []
 affinity: {}
 
 enableTrafficManagerFeature: false
-# Independent of Traffic Manager; requires Azure LB/PLS read permissions.
+# Enables discovery and AFD Private Link approval independently of Traffic Manager.
 enablePrivateLinkOriginDiscovery: false
 enableNetworkingFeatures: true
 

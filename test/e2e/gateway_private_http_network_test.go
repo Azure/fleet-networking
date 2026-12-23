@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"strings"
 	"time"
 
@@ -27,70 +26,16 @@ import (
 	"go.goms.io/fleet-networking/pkg/providers/azure/frontdoor"
 )
 
-type privateHTTPApprovalServices interface {
+type privateHTTPApprovalReader interface {
 	Get(context.Context, string, string, *armnetwork.PrivateLinkServicesClientGetOptions) (armnetwork.PrivateLinkServicesClientGetResponse, error)
-	UpdatePrivateEndpointConnection(context.Context, string, string, string, armnetwork.PrivateEndpointConnection,
-		*armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionOptions) (armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionResponse, error)
 }
 
 type privateHTTPApprovalRequest struct {
-	group, service, connection, id, target, description string
-	pending                                             bool
+	id, target string
+	pending    bool
 }
 
-// FIXME: Remove this opt-in E2E-only approval helper when the AFD/PLS approval
-// integration is available. Only the test caller, never a controller, approves.
-func approvePrivateHTTPRequests(ctx context.Context, services privateHTTPApprovalServices,
-	scope frontdoor.ResourceScope, roots frontdoor.RootRequests, namespace string, plans []frontdoor.PrivateLinkPlan,
-	checkpoint []privateHTTPApprovalRequest) error {
-	switch os.Getenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL") {
-	case "", privateHTTPDisabled:
-		return nil
-	case privateHTTPEnabled:
-	default:
-		return fmt.Errorf("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL must be true or false")
-	}
-	if os.Getenv("ENABLE_AFD_PRIVATE_HTTP_PROOF") != privateHTTPEnabled ||
-		services == nil || roots.ProfileName == "" || namespace == "" || len(plans) == 0 {
-		return fmt.Errorf("automatic approval requires the enabled proof and owned correlated targets")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	requests, err := collectPrivateHTTPApprovalRequests(ctx, services, scope, roots, namespace, plans)
-	if err != nil {
-		return err
-	}
-	if err := privateHTTPApprovalIdentities(checkpoint, requests); err != nil {
-		return err
-	}
-	// Validate every target and pinned request before the first approval write.
-	for _, request := range requests {
-		if !request.pending {
-			continue
-		}
-		parameters := armnetwork.PrivateEndpointConnection{Properties: &armnetwork.PrivateEndpointConnectionProperties{
-			PrivateLinkServiceConnectionState: &armnetwork.PrivateLinkServiceConnectionState{
-				Status: ptr.To(privateHTTPLinkApproved), Description: ptr.To(request.description),
-			},
-		}}
-		if _, err := services.UpdatePrivateEndpointConnection(ctx, request.group, request.service, request.connection, parameters, nil); err != nil {
-			return fmt.Errorf("approve exact test connection %s: %w", request.id, err)
-		}
-	}
-	verified, err := collectPrivateHTTPApprovalRequests(ctx, services, scope, roots, namespace, plans)
-	if err != nil {
-		return fmt.Errorf("verify approved test connections: %w", err)
-	}
-	if err := privateHTTPApprovalIdentities(checkpoint, verified); err != nil {
-		return err
-	}
-	return errors.Join(privateHTTPApprovalsComplete(verified), ctx.Err())
-}
-
-func collectPrivateHTTPApprovalRequests(ctx context.Context, services privateHTTPApprovalServices,
+func collectPrivateHTTPApprovalRequests(ctx context.Context, services privateHTTPApprovalReader,
 	scope frontdoor.ResourceScope, roots frontdoor.RootRequests, namespace string,
 	plans []frontdoor.PrivateLinkPlan) ([]privateHTTPApprovalRequest, error) {
 	if services == nil || roots.ProfileName == "" || namespace == "" || len(plans) == 0 {
@@ -125,7 +70,7 @@ func collectPrivateHTTPApprovalRequests(ctx context.Context, services privateHTT
 			issues = append(issues, fmt.Errorf("read approval PLS %s: %w", plan.Target.ResourceID, err))
 			continue
 		}
-		request, err := privateHTTPApprovalForPLS(target, plan.Target, pls.PrivateLinkService, description)
+		request, err := privateHTTPApprovalForPLS(plan.Target, pls.PrivateLinkService, description)
 		if err != nil {
 			issues = append(issues, err)
 			continue
@@ -148,7 +93,6 @@ func privateHTTPApprovalIdentities(checkpoint, current []privateHTTPApprovalRequ
 	}
 	for _, request := range current {
 		key := strings.ToLower(request.target)
-		// A replacement request is not authorized by a matching description alone.
 		if request.id == "" || identities[key] != strings.ToLower(request.id) {
 			return fmt.Errorf("PLS request identity changed since checkpoint: %s", request.target)
 		}
@@ -183,7 +127,7 @@ func privateHTTPApprovalsComplete(requests []privateHTTPApprovalRequest) error {
 	return nil
 }
 
-func privateHTTPApprovalForPLS(target *arm.ResourceID, desired frontdoor.PrivateLinkTarget,
+func privateHTTPApprovalForPLS(desired frontdoor.PrivateLinkTarget,
 	pls armnetwork.PrivateLinkService, description string) (privateHTTPApprovalRequest, error) {
 	if !strings.EqualFold(ptr.Deref(pls.ID, ""), desired.ResourceID) ||
 		!strings.EqualFold(ptr.Deref(pls.Location, ""), desired.Location) ||
@@ -198,7 +142,7 @@ func privateHTTPApprovalForPLS(target *arm.ResourceID, desired frontdoor.Private
 			continue
 		}
 		state := connection.Properties.PrivateLinkServiceConnectionState
-		if ptr.Deref(state.Description, "") != description {
+		if !privateHTTPOwnedDescription(ptr.Deref(state.Description, ""), description) {
 			continue
 		}
 		matches++
@@ -209,15 +153,18 @@ func privateHTTPApprovalForPLS(target *arm.ResourceID, desired frontdoor.Private
 			(ptr.Deref(state.Status, "") != privateHTTPLinkPending && ptr.Deref(state.Status, "") != privateHTTPLinkApproved) {
 			return privateHTTPApprovalRequest{}, fmt.Errorf("refusing unverified/non-approvable connection on %s", desired.ResourceID)
 		}
-		request = privateHTTPApprovalRequest{
-			group: target.ResourceGroupName, service: target.Name, connection: name,
-			id: id, target: desired.ResourceID, description: description, pending: *state.Status == privateHTTPLinkPending,
-		}
+		request = privateHTTPApprovalRequest{id: id, target: desired.ResourceID, pending: *state.Status == privateHTTPLinkPending}
 	}
 	if matches != 1 {
 		return privateHTTPApprovalRequest{}, fmt.Errorf("expected one owned-profile request on %s, observed %d", desired.ResourceID, matches)
 	}
 	return request, nil
+}
+
+// privateHTTPOwnedDescription accepts the exact owned-profile description or that description followed by
+// the hub's space-separated approval token, so "<profile>-other" never matches "<profile>".
+func privateHTTPOwnedDescription(got, description string) bool {
+	return got == description || strings.HasPrefix(got, description+" ")
 }
 
 func validatePrivateHTTPFrontend(service *corev1.Service, origin gatewaymodel.Origin,

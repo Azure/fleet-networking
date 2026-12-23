@@ -48,7 +48,7 @@ func registerGatewayCacheReadiness(ctx context.Context, mgr ctrl.Manager) error 
 	// determines readiness; probe requests perform no remote operations.
 	check := func(_ *http.Request) error {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("Gateway manager is shutting down: %w", err)
+			return fmt.Errorf("gateway manager is shutting down: %w", err)
 		}
 		for i, informer := range informers {
 			if informer.IsStopped() {

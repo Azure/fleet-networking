@@ -309,7 +309,7 @@ func (r *Reconciler) handleUpdate(ctx context.Context, mcs *fleetnetv1alpha1.Mul
 			klog.ErrorS(err, "Failed to remove the derived service name label", "multiClusterService", mcsKObj, "derivedService", *serviceName)
 			return ctrl.Result{}, fmt.Errorf("failed to remove the derived service name label: %w", err)
 		}
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: mcsRetryInterval}, nil
 	case derivedSvcOwnerVeriResSelfOwned:
 		// The derived service is owned by the MCS being reconciled, which is the expected case; no further action needed.
 	default:

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/network/armnetwork/v9"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	"k8s.io/apimachinery/pkg/runtime"
@@ -78,7 +79,7 @@ var (
 	isV1Beta1APIEnabled  = flag.Bool("enable-v1beta1-apis", true, "If set, the agents will watch for the v1beta1 APIs.")
 
 	enableTrafficManagerFeature      = flag.Bool("enable-traffic-manager-feature", true, "If set, the traffic manager feature will be enabled.")
-	enablePrivateLinkOriginDiscovery = flag.Bool("enable-private-link-origin-discovery", false, "Discover private ingress origins and publish ILB/PLS metadata independently of Traffic Manager.")
+	enablePrivateLinkOriginDiscovery = flag.Bool("enable-private-link-origin-discovery", false, "Discover and publish private ingress origins and approve matching AFD Private Link requests independently of Traffic Manager.")
 
 	enableNetworkingFeatures = flag.Bool("enable-networking-features", true, "If set, the networking features will be enabled. When disabled, only heartbeat functionality is preserved.")
 
@@ -390,6 +391,7 @@ func setupControllersWithManager(ctx context.Context, hubMgr, memberMgr manager.
 		EnablePrivateLinkOriginDiscovery: *enablePrivateLinkOriginDiscovery,
 		AzureLoadBalancerClient:          networkClients.loadBalancers,
 		AzurePrivateLinkServiceClient:    networkClients.privateLinkServices,
+		AzurePrivateLinkApprover:         networkClients.privateLinkApprover,
 	}).SetupWithManager(memberMgr); err != nil {
 		klog.ErrorS(err, "Unable to create serviceexport reconciler")
 		return err
@@ -414,6 +416,7 @@ type azureNetworkClients struct {
 	publicIPAddresses   publicipaddressclient.Interface
 	loadBalancers       serviceexport.OriginLoadBalancerClient
 	privateLinkServices serviceexport.OriginPrivateLinkServiceClient
+	privateLinkApprover serviceexport.PrivateLinkApprover
 }
 
 func initAzureNetworkClients(cloudConfig *azure.CloudConfig, trafficManager, privateOrigins bool) (azureNetworkClients, error) {
@@ -455,6 +458,10 @@ func initAzureNetworkClients(cloudConfig *azure.CloudConfig, trafficManager, pri
 		clients.privateLinkServices, err = privatelinkserviceclient.New(cloudConfig.SubscriptionID, authProvider.GetAzIdentity(), options)
 		if err != nil {
 			return clients, fmt.Errorf("failed to create Azure PrivateLinkService client: %w", err)
+		}
+		clients.privateLinkApprover, err = armnetwork.NewPrivateLinkServicesClient(cloudConfig.SubscriptionID, authProvider.GetAzIdentity(), options)
+		if err != nil {
+			return clients, fmt.Errorf("failed to create Azure PrivateLinkService approval client: %w", err)
 		}
 	}
 	return clients, nil

@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
+	"go.goms.io/fleet-networking/pkg/common/privatelink"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 )
 
@@ -98,8 +98,9 @@ func TestBuildBackendRequestsSerializesPrivateHTTP(t *testing.T) {
 				}
 			}
 			var message string
-			if err := json.Unmarshal(shared["requestMessage"], &message); err != nil || !strings.Contains(message, plan.ProfileName) {
-				t.Fatalf("approval request has no profile context: %q, %v", message, err)
+			wantMessage := privatelink.RequestMessage(plan.ProfileName, want.ServiceUID, want.PrivateLink.ResourceID)
+			if err := json.Unmarshal(shared["requestMessage"], &message); err != nil || message != wantMessage || len(message) > 140 {
+				t.Fatalf("approval request message = %q, want member-verifiable %q within 140 characters: %v", message, wantMessage, err)
 			}
 		}
 	}

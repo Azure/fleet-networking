@@ -28,7 +28,7 @@ broader future contract shown in some configuration examples.
 | Route features | No filters, timeouts, retries or session persistence |
 | WAF | Optional existing Premium-compatible WAF policy through the Gateway `networking.fleet.azure.com/afd-waf-policy-id` annotation; covers the default endpoint domain and all paths |
 | Origin topology | AFD Premium with Private Link to member internal load balancers only; no AFD Standard or public origins |
-| Private Link approval | Requires an authorized PLS owner; the controller does not approve connections |
+| Private Link approval | Automatic for matching requests when member private-origin discovery is enabled and authorized; this hub controller does not approve connections |
 
 **Enabled mode is no longer observation-only: it performs AFD writes.** Controller
 code is validated offline. An earlier diagnostic served both private members
@@ -119,8 +119,8 @@ Before enabling AFD, the platform operator must:
    chart does not create these Azure role assignments. This is distinct from
    member discovery permissions and does not authorize connection approval.
 4. Enable member `enablePrivateLinkOriginDiscovery` explicitly, independently of
-   Traffic Manager, with its required Azure read permissions. The corresponding
-   binary flag is `--enable-private-link-origin-discovery=true`; see the existing
+   Traffic Manager, with its required Azure discovery and approval permissions.
+   The binary flag is `--enable-private-link-origin-discovery=true`; see the
    [member discovery guide](../member-net-controller-manager/README.md#private-origin-discovery-for-zero-public-exposure-ingress).
    This hub chart does not change member configuration.
 
@@ -155,10 +155,11 @@ The chart does not install CRDs, GatewayClasses, Gateways, HTTPRoutes, Services 
 It never writes controller-owned ServiceImports or InternalServiceExports.
 Customers need no hub ServiceImport annotations or write access.
 
-**AFD Private Link approval is asynchronous.** Authorized PLS owners must
-approve connections and wait for convergence when provisioning is enabled.
-Approval automation with the AFD/PLS teams remains an external action
-item, not a capability of this chart.
+**AFD Private Link approval is asynchronous.** Members with private-origin
+discovery and the required Azure permissions automatically approve matching
+requests. Legacy requests still need an authorized PLS owner. Wait for
+convergence after approval. This hub chart never approves connections; each AFD
+origin request carries a per-Service token that the member verifies.
 
 The enabled controller owns the supported private HTTP AFD graph lifecycle:
 creation, reconciliation, activation, withdrawal and deletion of its profile,

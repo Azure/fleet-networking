@@ -98,7 +98,7 @@ func (e *PrivateLinkPortConflictError) Error() string {
 // input or contacting Azure. Every error returns a zero plan.
 func PlanBackends(model gatewaymodel.GlobalGateway) (BackendPlan, error) {
 	if strings.TrimSpace(model.UID) == "" {
-		return BackendPlan{}, fmt.Errorf("Gateway UID is required for AFD resource ownership")
+		return BackendPlan{}, fmt.Errorf("gateway UID is required for AFD resource ownership")
 	}
 	normalized, err := gatewaymodel.Normalize(model)
 	if err != nil {

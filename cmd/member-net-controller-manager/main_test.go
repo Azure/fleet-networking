@@ -26,7 +26,8 @@ func TestInitAzureNetworkClientsFeatureCombinations(t *testing.T) {
 				}
 				if (clients.publicIPAddresses != nil) != trafficManager ||
 					(clients.loadBalancers != nil) != privateOrigins ||
-					(clients.privateLinkServices != nil) != privateOrigins {
+					(clients.privateLinkServices != nil) != privateOrigins ||
+					(clients.privateLinkApprover != nil) != privateOrigins {
 					t.Fatalf("unexpected clients for trafficManager=%v privateOrigins=%v: %#v", trafficManager, privateOrigins, clients)
 				}
 			})

@@ -176,11 +176,12 @@ func diagnosticPrivateHTTPDescription(object map[string]json.RawMessage, key, ex
 		return
 	}
 	var value string
-	matches := json.Unmarshal(raw, &value) == nil && value == expected
+	// Messages end with a member approval token; report only the owned-profile prefix.
+	matches := json.Unmarshal(raw, &value) == nil && privateHTTPOwnedDescription(value, expected)
 	fields[key+"Present"] = true
 	fields[key+"MatchesOwnedProfile"] = matches
 	if matches {
-		fields[key] = raw
+		fields[key] = expected
 	}
 }
 

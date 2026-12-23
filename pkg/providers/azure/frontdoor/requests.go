@@ -11,6 +11,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/cdn/armcdn/v2"
 	"k8s.io/utils/ptr"
 
+	"go.goms.io/fleet-networking/pkg/common/privatelink"
 	"go.goms.io/fleet-networking/pkg/controllers/hub/gatewaymodel"
 )
 
@@ -68,7 +69,7 @@ func BuildBackendRequests(model gatewaymodel.GlobalGateway) (BackendRequests, er
 						// Custom PLS has no group ID. Approval status is observed, never requested.
 						PrivateLink:         &armcdn.ResourceReference{ID: ptr.To(origin.PrivateLink.ResourceID)},
 						PrivateLinkLocation: ptr.To(origin.PrivateLink.Location),
-						RequestMessage:      ptr.To("Fleet AFD private origin for " + plan.ProfileName),
+						RequestMessage:      ptr.To(privatelink.RequestMessage(plan.ProfileName, origin.ServiceUID, origin.PrivateLink.ResourceID)),
 					},
 				}},
 			}
