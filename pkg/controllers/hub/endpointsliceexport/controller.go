@@ -259,8 +259,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	klog.V(4).InfoS("EndpointSliceImports to withdraw", "count", len(endpointSliceImportsToWithdraw))
 	klog.V(4).InfoS("EndpointSliceImports to create or update", "count", len(endpointSlicesImportsToCreateOrUpdate))
-	hasConflict := len(conflictedEndpointSliceImports) > 0
+	hasConflict := false
 	for _, endpointSliceImport := range conflictedEndpointSliceImports {
+		if _, requested := svcInUseBy.MemberClusters[fleetnetv1alpha1.ClusterNamespace(endpointSliceImport.Namespace)]; requested {
+			hasConflict = true
+		}
 		klog.ErrorS(errEndpointSliceImportConflict,
 			"EndpointSliceImport with the same name is not distributed from this EndpointSliceExport; leaving it untouched",
 			"endpointSliceImport", klog.KObj(endpointSliceImport),
