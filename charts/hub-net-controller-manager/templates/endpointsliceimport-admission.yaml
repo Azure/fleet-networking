@@ -1,0 +1,43 @@
+{{- $name := printf "%s.%s.endpointsliceimport-source" (include "hub-net-controller-manager.fullname" .) .Values.fleetSystemNamespace }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.fleet.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["endpointsliceimports"]
+        scope: Namespaced
+  matchConditions:
+    - name: not-hub-networking-controller
+      expression: >-
+        request.userInfo.username != {{ printf "system:serviceaccount:%s:%s-sa" .Values.fleetSystemNamespace (include "hub-net-controller-manager.fullname" .) | quote }}
+  variables:
+    - name: sourceKeys
+      expression: >-
+        ['networking.fleet.azure.com/source-endpointsliceexport-namespace',
+         'networking.fleet.azure.com/source-endpointsliceexport-name',
+         'networking.fleet.azure.com/source-endpointsliceexport-uid']
+    - name: before
+      expression: "oldObject != null && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: after
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+  validations:
+    - expression: >-
+        request.operation == 'UPDATE' && variables.sourceKeys.all(k,
+          k in variables.before
+            ? k in variables.after && variables.before[k] == variables.after[k]
+            : !(k in variables.after))
+      message: Only the hub networking controller may create EndpointSliceImports or change their source annotations.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]

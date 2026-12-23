@@ -100,13 +100,6 @@ func setEndpointSliceImportSource(
 	endpointSliceImport.Annotations[endpointSliceImportSourceUIDAnnotation] = string(endpointSliceExport.UID)
 }
 
-func isLegacyEndpointSliceImport(endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport) bool {
-	_, hasNamespace := endpointSliceImport.Annotations[endpointSliceImportSourceNamespaceAnnotation]
-	_, hasName := endpointSliceImport.Annotations[endpointSliceImportSourceNameAnnotation]
-	_, hasUID := endpointSliceImport.Annotations[endpointSliceImportSourceUIDAnnotation]
-	return !hasNamespace && !hasName && !hasUID
-}
-
 var (
 	errEndpointSliceImportConflict = goerrors.New("endpointSliceImport is not distributed from this endpointSliceExport")
 
@@ -129,8 +122,7 @@ var (
 
 // Reconciler reconciles the distribution of EndpointSlices across the fleet.
 type Reconciler struct {
-	HubClient    client.Client
-	hubAPIReader client.Reader
+	HubClient client.Client
 }
 
 //+kubebuilder:rbac:groups=networking.fleet.azure.com,resources=endpointsliceexports,verbs=get;list;watch;create;update;patch
@@ -336,12 +328,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// Re-verify ownership against the latest copy of an existing EndpointSliceImport; the update is
 				// guarded by its resource version, so it cannot race with a change of ownership.
 				if endpointSliceImport.ResourceVersion != "" && matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) == sourceMismatch {
-					if !isLegacyEndpointSliceImport(endpointSliceImport) {
-						return errEndpointSliceImportConflict
-					}
-					if err := r.checkLegacyEndpointSliceImportSource(ctx, endpointSliceExport); err != nil {
-						return err
-					}
+					return errEndpointSliceImportConflict
 				}
 				setEndpointSliceImportSource(endpointSliceImport, endpointSliceExport)
 				endpointSliceImport.Spec = *endpointSliceExport.Spec.DeepCopy()
@@ -369,27 +356,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
-// Remove this name-only ownership check after the legacy import migration window.
-func (r *Reconciler) checkLegacyEndpointSliceImportSource(ctx context.Context, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
-	exports := &fleetnetv1alpha1.EndpointSliceExportList{}
-	if err := r.hubAPIReader.List(ctx, exports, client.MatchingFields{"metadata.name": endpointSliceExport.Name}); err != nil {
-		return fmt.Errorf("list exports for legacy EndpointSliceImport adoption: %w", err)
-	}
-	if len(exports.Items) != 1 {
-		return fmt.Errorf("%w: legacy adoption requires exactly one same-name export on the hub, found %d", errEndpointSliceImportConflict, len(exports.Items))
-	}
-	source := &exports.Items[0]
-	if source.Namespace != endpointSliceExport.Namespace || source.UID != endpointSliceExport.UID ||
-		source.ResourceVersion != endpointSliceExport.ResourceVersion || source.DeletionTimestamp != nil {
-		return fmt.Errorf("%w: export changed before legacy adoption", errEndpointSliceImportConflict)
-	}
-	return nil
-}
-
 // SetupWithManager sets up the EndpointSliceExport controller with a controller manager.
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	r.hubAPIReader = mgr.GetAPIReader()
-
 	// Set up an index for efficient EndpointSliceImport lookup.
 	if err := mgr.GetFieldIndexer().IndexField(ctx,
 		&fleetnetv1alpha1.EndpointSliceImport{},
@@ -522,9 +490,9 @@ func (r *Reconciler) addEndpointSliceExportCleanupFinalizer(ctx context.Context,
 // scanForEndpointSliceImports lists all EndpointSliceImports across the fleet created from a specific
 // EndpointSliceExport, and matches them with the set of member clusters that have requested the EndpointSlice;
 // it returns
-//   - a list of EndpointSliceImports to withdraw (as their member clusters no longer need them); and
-//   - a list of EndpointSliceImports to create or update, including candidates for legacy adoption; and
-//   - a list of EndpointSliceImports with the same name that are neither owned nor eligible for adoption.
+//   - a list of EndpointSliceImports to withdraw (as their member clusters no longer need them);
+//   - a list of EndpointSliceImports to create or update; and
+//   - a list of EndpointSliceImports with the same name that are not owned by the export.
 //
 // Note: At this moment, it is guaranteed that any Service can only be imported once across the fleet, consequently
 // len(svcInUseBy.MemberClusters) should always be 1. However, this behavior is subject to change as fleet
@@ -556,8 +524,7 @@ func (r *Reconciler) scanForEndpointSliceImports(
 		endpointSliceImport := endpointSliceImportList.Items[idx]
 		nsKey := fleetnetv1alpha1.ClusterNamespace(endpointSliceImport.Namespace)
 		_, requested := memberClusters[nsKey]
-		if matchEndpointSliceImportSource(&endpointSliceImport, endpointSliceExport) == sourceMismatch &&
-			!(requested && isLegacyEndpointSliceImport(&endpointSliceImport)) {
+		if matchEndpointSliceImportSource(&endpointSliceImport, endpointSliceExport) == sourceMismatch {
 			conflictedEndpointSliceImports = append(conflictedEndpointSliceImports, &endpointSliceImport)
 			delete(memberClusters, nsKey)
 			continue

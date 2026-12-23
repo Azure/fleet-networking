@@ -417,10 +417,11 @@ func TestScanForEndpointSliceImports(t *testing.T) {
 			wantConflicted:       []*fleetnetv1alpha1.EndpointSliceImport{foreignImportB},
 		},
 		{
-			name:                 "should consider requested legacy endpointsliceimports for adoption",
+			name:                 "should leave requested legacy endpointsliceimports unchanged",
 			svcInUseBy:           inUseBy(hubNSForMemberB, hubNSForMemberC),
 			endpointSliceImports: []*fleetnetv1alpha1.EndpointSliceImport{legacyImportB},
-			wantToCreateOrUpdate: []*fleetnetv1alpha1.EndpointSliceImport{legacyImportB, newImport(hubNSForMemberC)},
+			wantToCreateOrUpdate: []*fleetnetv1alpha1.EndpointSliceImport{newImport(hubNSForMemberC)},
+			wantConflicted:       []*fleetnetv1alpha1.EndpointSliceImport{legacyImportB},
 		},
 		{
 			name:                 "should not withdraw legacy endpointsliceimports when no longer requested",
@@ -515,7 +516,7 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 			WithIndex(&fleetnetv1alpha1.EndpointSliceImport{}, endpointSliceImportNameFieldKey, endpointSliceImportIndexerFunc).
 			WithObjects(append(objs, svcImport())...).
 			Build()
-		return &Reconciler{HubClient: fakeHubClient, hubAPIReader: fakeHubClient}, fakeHubClient
+		return &Reconciler{HubClient: fakeHubClient}, fakeHubClient
 	}
 	reconcile := func(t *testing.T, r *Reconciler, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) ctrl.Result {
 		t.Helper()
@@ -588,15 +589,15 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 		wantSource(t, getImportB(t, c), exportAtk)
 	})
 
-	t.Run("unaccepted export cannot adopt a legacy import", func(t *testing.T) {
+	t.Run("unaccepted export cannot update its existing import", func(t *testing.T) {
 		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
-		existing := legacyEndpointSliceImport(hubNSForMemberB, exportAtk.Spec)
+		existing := sourcedEndpointSliceImport(hubNSForMemberB, exportAtk.Namespace, exportAtk.Name, string(exportAtk.UID), ipv4EndpointSliceExport().Spec)
 		r, c := newReconciler(exportAtk, existing)
 		before := getImportB(t, c)
 
 		reconcile(t, r, exportAtk)
 		if diff := cmp.Diff(before, getImportB(t, c)); diff != "" {
-			t.Fatalf("unaccepted export adopted import (-before, +after):\n%s", diff)
+			t.Fatalf("unaccepted export updated import (-before, +after):\n%s", diff)
 		}
 	})
 
@@ -671,10 +672,9 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 
 	for _, tc := range []struct {
 		name             string
-		collision        bool
 		partialOwnership bool
 	}{
-		{name: "multiple same-name exports cannot adopt a legacy import", collision: true},
+		{name: "sole export cannot adopt a legacy import"},
 		{name: "sole export cannot adopt a partially annotated import", partialOwnership: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -683,14 +683,7 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 			if tc.partialOwnership {
 				legacyImport.Annotations = map[string]string{endpointSliceImportSourceNamespaceAnnotation: exportC.Namespace}
 			}
-			objects := []client.Object{exportC, legacyImport}
-			if tc.collision {
-				otherExport := exportFrom(hubNSForMemberA, "uid-a", ipAddr)
-				otherExport.Spec.OwnerServiceReference.Name = "other"
-				otherExport.Spec.OwnerServiceReference.NamespacedName = memberUserNS + "/other"
-				objects = append(objects, otherExport)
-			}
-			r, c := newReconciler(objects...)
+			r, c := newReconciler(exportC, legacyImport)
 			before := getImportB(t, c)
 			if res := reconcile(t, r, exportC); res.RequeueAfter != endpointSliceImportConflictRetryInterval {
 				t.Fatalf("Reconcile(C) result %+v, want RequeueAfter %v", res, endpointSliceImportConflictRetryInterval)

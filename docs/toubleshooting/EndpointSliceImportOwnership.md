@@ -17,24 +17,22 @@ Once ownership is recorded, only the recorded source can update or withdraw the 
   or withdraws it when it is no longer needed.
 - If an `EndpointSliceImport` with the same name records a different source, it is left untouched.
 
-## Automatic migration of legacy imports
+## Protect ownership metadata on the hub
 
-`EndpointSliceImport`s created by an earlier version of the hub controller have no source annotations. After an
-upgrade, the controller can update a legacy import in place if the `ServiceImport` still requests it and
-exactly one export on the hub has the same name. The update refreshes the endpoints and records ownership
-without deleting and recreating the import.
+The hub networking Helm chart installs a denial policy and binding that reserve import creation and
+changes to the source annotations for the hub networking service account. Member updates that leave
+those annotations unchanged, including finalizer and metrics updates, still work.
 
-This is a temporary rollout rule. A unique name does not prove historical ownership: if the sole matching
-export is not the original source, the controller can record the wrong owner. Removing the migration rule
-later does not undo an adoption. This migration assumes there is no active exploitation and no currently
-malicious same-name export. If exploitation is suspected, do not rely on name-only adoption; first investigate
-and remove unauthorized exports, then verify or clean up the affected imports.
+For deployments that do not use the chart, install equivalent admission protection for the actual hub
+writer before rolling out the ownership-aware controller. Keep the policy, its binding, and the hub writer
+identity outside member control. Admission does not verify annotations already stored before enforcement;
+audit preexisting source records if they were written while members could change them.
 
-Imports with partial source annotations, imports without a unique matching export, and legacy imports no
-longer requested are not adopted or withdrawn automatically. They retain their last-distributed endpoints.
-When a reconciling export encounters an ownership conflict, it logs the conflict and retries every minute.
+## Migrate legacy imports
 
-## Troubleshoot an import that was not adopted
+Imports with missing or incomplete source records are not adopted or withdrawn automatically. They retain
+their last-distributed endpoints. When a reconciling export encounters an ownership conflict, it logs the
+conflict and retries every minute.
 
 List imports with missing or empty source annotations:
 
@@ -47,7 +45,13 @@ kubectl get endpointsliceimports -A -o json | jq -r '.items[]
   | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
-Check the same-name exports on the hub with `kubectl get endpointsliceexports -A --field-selector "metadata.name=$name"`.
-Resolve any conflicting exports before deleting a blocking import: otherwise the first export reconciled
-could create the replacement. If only the intended export remains and the import is still requested,
-the controller can recreate it after deletion. This can briefly interrupt traffic.
+For an in-place migration, verify the original source independently (for example, from trusted historical
+hub audit records). A single same-name export does not establish provenance. Verify that the source's
+current export is the intended export and that its member is accepted by the corresponding
+`ServiceImport`. Then have an authorized operator use the policy's hub writer identity to update all
+three annotations together, using the import's observed resource version to avoid racing a concurrent
+change. The next reconciliation refreshes the endpoints without changing the import's UID.
+
+If the source cannot be verified, do not backfill. A hub operator can instead remove the blocking import
+after verifying and resolving any competing exports. The controller recreates it if still requested;
+this can briefly interrupt traffic.

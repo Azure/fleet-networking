@@ -78,3 +78,20 @@ package and hub manager passed.
 
 A unique current name does not prove historical ownership. Removing the migration
 branch later will not undo an incorrect adoption.
+
+## PR #482 review follow-up
+
+The user approved replacing automatic adoption with a verified operator backfill
+and protecting source metadata at admission.
+
+1. [x] Reserve import creation and changes to source annotations for the hub
+   networking controller; preserve member finalizer and metrics updates.
+2. [x] Remove name-only adoption; keep unowned imports unchanged and document
+   verified in-place backfill and the admission rollout requirement.
+3. [x] Validate the Helm policy against an API server and rerun the controller suite.
+
+The hub networking chart installs the policy and binding, and requires Kubernetes
+1.30+. Non-Helm deployments must install equivalent protection before rollout.
+The race-enabled controller suite passed with Kubernetes 1.35.0 envtest, including
+the rendered policy test and in-place refresh after verified backfill. Helm lint,
+focused `go vet`, and `git diff --check` passed. No managed Fleet rollout was tested.
