@@ -67,12 +67,6 @@ if [[ "$ENABLE_AZURE_FRONT_DOOR" != true && "$ENABLE_AZURE_FRONT_DOOR" != false 
   echo "error: ENABLE_AZURE_FRONT_DOOR must be true or false" >&2
   return 1
 fi
-export ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL="${ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL:-$ENABLE_AZURE_FRONT_DOOR}"
-if [[ "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL" != true && "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL" != false ]]; then
-  echo "error: ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL must be true or false" >&2
-  return 1
-fi
-
 if [[ "$RETAIN_AFD_E2E_SETUP" != true && "$RETAIN_AFD_E2E_SETUP" != false ]]; then
   echo "error: RETAIN_AFD_E2E_SETUP must be true or false" >&2
   return 1
@@ -89,11 +83,6 @@ if [[ "$ENABLE_AZURE_FRONT_DOOR" == true ]]; then
   fi
   if [[ -z "${AZURE_SUBSCRIPTION_ID:-}" || -z "${AZURE_RESOURCE_GROUP:-}" ]]; then
     echo "error: AFD requires AZURE_SUBSCRIPTION_ID and AZURE_RESOURCE_GROUP" >&2
-    return 1
-  fi
-  if [[ "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL" == true &&
-        ! "${E2E_TEST_PRINCIPAL_ID:-}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-    echo "error: shared AFD approval requires E2E_TEST_PRINCIPAL_ID" >&2
     return 1
   fi
   if [[ "${AFD_PROOF_CONTROLLER_NAMESPACE:-fleet-system}" != fleet-system ||
@@ -118,8 +107,4 @@ if [[ "$ENABLE_AZURE_FRONT_DOOR" == true ]]; then
 fi
 
 E2E_RESOURCE_TAGS=(--tags "source=fleet-networking" "fleet-e2e-run=$E2E_RUN_ID"
-  "fleet-e2e-atm=$ENABLE_TRAFFIC_MANAGER" "fleet-e2e-afd=$ENABLE_AZURE_FRONT_DOOR"
-  "fleet-e2e-auto-approval=$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL")
-if [[ "$ENABLE_AZURE_FRONT_DOOR" == true && "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL" == true ]]; then
-  E2E_RESOURCE_TAGS+=("fleet-e2e-test-principal=$E2E_TEST_PRINCIPAL_ID")
-fi
+  "fleet-e2e-atm=$ENABLE_TRAFFIC_MANAGER" "fleet-e2e-afd=$ENABLE_AZURE_FRONT_DOOR")

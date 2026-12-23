@@ -104,18 +104,12 @@ var _ = Describe("Gateway private HTTPS proof", Serial, Label("afd-private-https
 				reportPrivateHTTPDiagnostics(ctx, "HTTPS proof failure", scope, owner, plan, credential, gateway)
 			}
 		}, NodeTimeout(privateHTTPDiagnosticTimeout+time.Minute))
-		waitPrivateHTTPPhase(ctx, "HTTPS exact private-link approvals", func(ctx context.Context) error {
+		waitPrivateHTTPPhase(ctx, "HTTPS member private-link approval observation", func(ctx context.Context) error {
 			requests, err := collectPrivateHTTPApprovalRequests(ctx, services, scope, roots, service.Namespace, plan.PrivateLinks)
 			if err != nil {
 				return err
 			}
-			if err := privateHTTPApprovalsComplete(requests); err != nil {
-				if os.Getenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL") == "true" {
-					return approvePrivateHTTPRequests(ctx, services, scope, roots, service.Namespace, plan.PrivateLinks, requests)
-				}
-				return err
-			}
-			return nil
+			return privateHTTPApprovalsComplete(requests)
 		})
 		var published string
 		waitEnabledGraph := func(phase string) {

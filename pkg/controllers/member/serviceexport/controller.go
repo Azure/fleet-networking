@@ -71,6 +71,7 @@ type Reconciler struct {
 	EnablePrivateLinkOriginDiscovery bool
 	AzureLoadBalancerClient          OriginLoadBalancerClient
 	AzurePrivateLinkServiceClient    OriginPrivateLinkServiceClient
+	AzurePrivateLinkApprover         PrivateLinkApprover
 }
 
 //+kubebuilder:rbac:groups=networking.fleet.azure.com,resources=serviceexports,verbs=get;list;watch;create;update;patch;delete
@@ -363,6 +364,22 @@ func (r *Reconciler) exportService(ctx context.Context, svcExport *fleetnetv1bet
 	if r.EnablePrivateLinkOriginDiscovery {
 		if !privateOrigin.Ready && r.Recorder != nil {
 			r.Recorder.Eventf(svcExport, nil, corev1.EventTypeWarning, privateOrigin.Reason, "DiscoverPrivateOrigin", "Private ingress origin is not ready: %s", privateOrigin.Reason)
+		}
+		if privateOrigin.Ready {
+			approved, err := r.approvePrivateLinkRequests(ctx, svc, privateOrigin)
+			if approved > 0 {
+				klog.V(2).InfoS("Approved AFD Private Link requests", "service", svcRef, "privateLinkService", privateOrigin.ResourceID, "count", approved)
+				if r.Recorder != nil {
+					r.Recorder.Eventf(svcExport, nil, corev1.EventTypeNormal, "PrivateLinkApproved", "ApprovePrivateLink", "Approved %d AFD Private Link requests", approved)
+				}
+			}
+			if err != nil {
+				klog.ErrorS(err, "Failed to approve AFD Private Link requests", "service", svcRef)
+				if r.Recorder != nil {
+					r.Recorder.Eventf(svcExport, nil, corev1.EventTypeWarning, privateLinkApprovalFailed, "ApprovePrivateLink", "AFD Private Link approval failed; see member controller logs")
+				}
+				return ctrl.Result{}, err
+			}
 		}
 		return ctrl.Result{RequeueAfter: wait.Jitter(privateOriginRediscoveryInterval, 0.2)}, nil
 	}

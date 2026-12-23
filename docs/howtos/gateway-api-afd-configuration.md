@@ -97,10 +97,10 @@ the merged HTTP capability.
 
 > [!IMPORTANT]
 > **AFD Private Link approval is asynchronous and is a provisioning dependency.**
-> Creating a Gateway or PLS does not mean traffic is ready. An authorized owner
-> must approve each required connection, then independently verify private
-> connectivity and delivery. Approval automation with the AFD and PLS teams is
-> an open action item, not an available capability. See
+> Creating a Gateway or PLS does not mean traffic is ready. Members with
+> private-origin discovery and scoped permission approve matching connections;
+> other requests require an authorized owner. Verify private connectivity and
+> delivery independently. See
 > [Approve the AFD private endpoint connections](#4-approve-the-afd-private-endpoint-connections).
 
 ## Optional Traffic Manager resilience
@@ -138,8 +138,8 @@ Before configuring the solution:
 2. Register every workload cluster as a healthy member of the same Fleet.
 3. Install the Fleet hub and member networking controllers.
    Install the updated InternalServiceExport CRD on the hub first, then enable
-   member `enablePrivateLinkOriginDiscovery` with Azure read permissions. This
-   setting is independent of Traffic Manager. See the
+   member `enablePrivateLinkOriginDiscovery` with Azure discovery and approval
+   permissions. This setting is independent of Traffic Manager. See the
    [member chart discovery guide](../../charts/member-net-controller-manager/README.md#private-origin-discovery-for-zero-public-exposure-ingress).
 4. Install Gateway API `v1.4.0` standard CRDs in the Fleet hub, including
    BackendTLSPolicy `v1`. Every AFD-enabled hub requires the policy API, including
@@ -477,23 +477,26 @@ kubectl --context "${HUB_CONTEXT}" \
 
 > [!IMPORTANT]
 > **AFD Private Link approval is asynchronous.** AFD must first create a
-> connection request, which can remain pending until the PLS owner approves it.
+> connection request, which can remain pending until the member controller or
+> PLS owner approves it.
 > An empty pending-connection list does not prove approval or readiness; the
 > request may not yet be visible. Approval is required for every connection
 > used by the intended topology. AFD's origin status may remain null or Pending
 > even after backend-side approval and working traffic; it is not a reliable
 > confirmation signal.
 
-**Open action item:** Work with the AFD and PLS teams to automate connection
-approval while preserving PLS-owner authorization. Until that integration is
-implemented and validated, plan for the manual approval step below. Do not
-assume automatic approval is available.
+**Automatic approval:** The member networking controller approves requests when
+`enablePrivateLinkOriginDiscovery` is enabled and the member identity has
+private endpoint connection read/write permission on the PLS. The controller
+approves only Pending requests whose message ends with the hub-issued token for
+the exported Service.
+Other requests, including requests created before the feature, stay for manual
+approval. See the
+[member chart approval guide](../../charts/member-net-controller-manager/README.md#automatic-afd-private-link-approval)
+for the trust boundary. The live Azure flow has not yet been validated end to
+end; verify approval with the steps below.
 
-<!-- Decision: Approval automation is an outstanding dependency with the AFD
-and PLS teams. Keep the authorized manual workflow until automation and its
-ownership/trust boundary are defined and validated. -->
-
-Repeat this process for the PLS in every participating member cluster.
+For manual approval, repeat this process for the PLS in every participating member cluster.
 
 Get the PLS resource ID:
 
@@ -515,7 +518,8 @@ az network private-endpoint-connection list \
 ```
 
 Approve each connection after verifying that its request belongs to the
-controller-owned AFD origin:
+controller-owned AFD origin. Its description starts with
+`Fleet AFD private origin for fleet-afd-` followed by the owned profile hash:
 
 ```bash
 az network private-endpoint-connection approve \
@@ -645,7 +649,7 @@ Client HTTPS alone does not establish that the origin connection is encrypted.
 |---|---|
 | Application owner | Serve HTTPS and deliver/renew trusted certificates locally in each member; export matching Services as before |
 | Hub operator | Agree the shared origin hostname with the application owner; create the hub BackendTLSPolicy, Gateway and HTTPRoute |
-| Network/PLS owner | Approve exact Private Link connections or explicitly authorize scoped approval automation |
+| Network/PLS owner | Grant scoped PLS approval permissions for member discovery, or manually approve exact requests that the member does not approve |
 | Fleet | Reconcile the private HTTPS graph and status, without handling application private keys |
 
 **BackendTLSPolicy exists only on the hub**, targeting the existing logical

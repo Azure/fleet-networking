@@ -1,8 +1,8 @@
-# Proposal: controller-side AFD Private Link approval
+# Member-side AFD Private Link approval
 
-**Status: proposed, not implemented.** Production approval remains manual.
-The existing default-off E2E helper uses the test caller's identity, not the
-controller's. This proposal does not authorize role assignments or a live run.
+**Status: implemented.** Approval runs whenever member private-origin discovery
+is enabled. The live Azure flow, including the exact role, has not yet been
+validated end to end.
 
 ## Motivation
 
@@ -11,54 +11,69 @@ to member PLS/internal load balancers without requiring a person at each
 checkpoint. AFD's shared-link status can be null while the PLS already shows a
 Pending or Approved connection; request discovery must not depend on AFD Pending.
 
-## Prerequisites
+## Why the member approves
 
-- **Identity:** use the hub Gateway controller's approved managed/workload
-  identity. No personal credentials or new client secret are required.
-- **Permissions:** an authorized PLS owner must grant that identity PLS read
-  and private endpoint connection read/update/approval permissions on each
-  explicitly permitted PLS. Existing Reader plus CDN Profile Contributor is
-  insufficient. Prefer a custom role with the required Network resource-provider
-  actions verified during implementation. Network Contributor scoped to each
-  PLS is a broader alternative, not a subscription-wide requirement. The
-  controller must not grant itself roles.
-- **Platform opt-in:** introduce a default-off controller setting, exposed
-  through the chart, with a platform-owned allowed-target policy. Workload
-  annotations must not authorize approval. Member PLS owners must explicitly
-  delegate this trust to the hub identity.
-- **Trustworthy attribution:** agree with the AFD/PLS teams how to verify that a
-  connection belongs to the expected owned AFD profile/origin and exact permitted
-  PLS. A request description or AFD-managed endpoint subscription alone is not
-  sufficient. Unverifiable or ambiguous attribution must require manual approval.
+Each member already discovers and verifies the PLS bound to its exported
+Service's internal frontend, and the PLS lives in the member's subscription.
+Approving there keeps writes inside the member identity's existing Azure
+boundary. The hub needs no PLS write permission and does not grant roles.
 
-## Implementation and validation
+## Attribution
 
-1. Add bounded PLS observation and approval to reconciliation, separate from
-   AFD graph readiness. Validate current Gateway ownership, backend authorization
-   and private frontend identity before any write.
-2. Pin the verified connection ID and revalidate it before approval. Approve only
-   Pending requests; skip Approved requests and never overwrite Rejected,
-   Disconnected or replaced connections. Examine every expected member.
-3. Independently read approval after a write. Requeue with bounded backoff for
-   propagation; surface permission failures and attribution blockers through
-   status/events and sanitized logs. Disabling the feature stops new approvals;
-   it does not automatically revoke existing connections.
-4. Preserve current fail-closed readiness: PLS Approved alone does not mean AFD
-   is ready. Require the complete owned enabled graph and real traffic/probe
-   evidence. Investigate persistent null AFD status/bootstrap ordering separately.
-5. Add regressions for opt-out/no writes, denied access, spoofed/ambiguous
-   requests, replacement IDs, staggered approvals, cancellation and retries.
-   Prove the scoped custom role and installed-controller flow in a separately
-   authorized live test, including negative cases and owned cleanup, before
-   removing or replacing the temporary E2E helper.
+The hub knows the AFD profile and target PLS it configured, not the PLS
+connection ID. AFD creates or reuses the managed private endpoint asynchronously
+and does not report that ID. AFD resource names are not secret either:
+`fleet-afd-<hash>` shares its hash with the public `fleet-ep-<hash>` endpoint
+hostname, so a profile-name-only request message can be forged by anyone allowed
+to request a private endpoint on the PLS.
 
-Before implementation, resolve the cross-provider attribution contract, exact
-custom-role actions and allowed-target configuration. Approval automation
-must not ship without those decisions.
+The hub therefore ends each origin request message with
+`approval-<hex>`, a domain-separated SHA-256 over the member Service UID and the
+lowercased PLS resource ID (`pkg/common/privatelink`). The Service UID reaches
+the hub through the member's InternalServiceExport and is not derivable from
+public AFD names. The member recomputes the token from its own Service, so no
+new hub-to-member API is needed.
+
+Anyone who can read the Service UID can compute the token. This includes member
+cluster readers and hub readers of InternalServiceExports. Members cannot read
+other members' reserved hub namespaces. Enable approval only where those
+principals are trusted to grant private access to the PLS.
+
+## Behavior
+
+1. After publishing the InternalServiceExport with a ready private origin, the
+   member re-reads the discovered PLS by resource ID.
+2. It approves only `Pending` connections under that PLS whose description ends
+   with the Service's token. A connection whose ID is outside the PLS is refused.
+   The approved connection keeps the profile description without the token.
+3. It never changes `Approved`, `Rejected` or `Disconnected` connections or
+   requests without a token. This includes requests created before the feature,
+   because origin drift checks do not rewrite request messages.
+4. Approval runs on the existing two-minute private-origin rediscovery. Write
+   failures return a retryable error and emit `PrivateLinkApprovalFailed`; the
+   export itself is preserved. Successes emit `PrivateLinkApproved`.
+5. PLS approval alone is not AFD readiness. Gateway status remains authoritative.
+   Disabling discovery stops new approvals and does not revoke existing ones.
+
+## Configuration and permissions
+
+- The existing member flag `--enable-private-link-origin-discovery` / chart value
+  `enablePrivateLinkOriginDiscovery` (default `false`) covers discovery and approval.
+- Grant the member identity
+  `Microsoft.Network/privateLinkServices/privateEndpointConnections/read` and
+  `.../write` on each PLS the member should approve, in addition to discovery
+  reads. Scope the role to those PLSes rather than the subscription.
+
+## Remaining validation
+
+- Prove the scoped role and installed-controller flow in a separately authorized
+  live test, including untokened/foreign requests left Pending.
+- Both AFD E2E proofs verify the matching PLS requests by reading their observed
+  state. They rely on the member controller to approve them.
 
 ## References
 
 - [Current design](gep-1748-gateway-api.md#asynchronous-approval)
-- [Controller identity and permissions](../howtos/gateway-api-afd-configuration.md)
+- [Member chart approval guide](../../charts/member-net-controller-manager/README.md#automatic-afd-private-link-approval)
 - [AFD Private Link lifecycle](https://learn.microsoft.com/azure/frontdoor/private-link)
-- [Network Contributor permissions](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/networking#network-contributor)
+- [Private Link RBAC permissions](https://learn.microsoft.com/azure/private-link/rbac-permissions)

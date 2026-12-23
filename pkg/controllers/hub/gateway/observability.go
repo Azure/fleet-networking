@@ -312,7 +312,7 @@ func (r *Reconciler) recordHTTPPreviewEvent(gateway *gatewayv1.Gateway, result *
 			"Observed complete enabled AFD Premium private HTTP graph and published its Azure hostname; live application health is not implied.")
 	} else if len(result.Staging.Route.Backends.Origins.PendingApprovals) != 0 {
 		r.Recorder.Eventf(gateway, nil, corev1.EventTypeNormal, "AFDPrivateLinkApprovalRequired", "ProgramAFDHTTP",
-			"AFD Private Link approval is asynchronous; an authorized PLS owner must approve pending shared targets. Inspect Gateway status; approval automation is not available.")
+			"AFD Private Link approval is asynchronous; the member controller or an authorized PLS owner must approve pending shared targets. Inspect Gateway status.")
 	}
 }
 
@@ -339,7 +339,7 @@ func (r *Reconciler) recordOriginObservationEvent(gateway *gatewayv1.Gateway, ob
 	}
 	if len(observation.result.PendingApprovals) != 0 {
 		r.Recorder.Eventf(gateway, nil, corev1.EventTypeNormal, "AFDPrivateLinkApprovalRequired", "ObserveAFDOrigins",
-			"AFD Private Link approval is asynchronous; an authorized PLS owner must approve pending shared targets. Inspect Gateway status; approval automation is not available.")
+			"AFD Private Link approval is asynchronous; the member controller or an authorized PLS owner must approve pending shared targets. Inspect Gateway status.")
 	} else if observation.result.OriginsConverged {
 		r.Recorder.Eventf(gateway, nil, corev1.EventTypeNormal, "AFDPrivateOriginsConverged", "ObserveAFDOrigins",
 			"Observed private origins are approved and deployed; full Azure graph programming and ingress readiness are not established.")

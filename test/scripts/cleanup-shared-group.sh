@@ -2,7 +2,7 @@
 #
 # 1. Load the run configuration and reject cleanup when AFD retention is enabled.
 # 2. Find run-owned resources and verify their tags, names, types and scope.
-# 3. Verify VNet peerings, controller profiles, the hub identity and the AFD test principal.
+# 3. Verify VNet peerings, controller profiles and the hub identity.
 # 4. Collect and validate run-owned identities, node resource groups and role assignments.
 # 5. Stop hub controllers when needed and delete verified Traffic Manager and Front Door profiles.
 # 6. Remove node-group and kubelet role assignments, delete AKS clusters and wait for node groups to disappear.
@@ -35,11 +35,7 @@ if ! jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg run "$E2E_RUN_ID" --arg gro
       (if (.type | ascii_downcase) == "microsoft.containerservice/managedclusters" then
          (.name == $hub or .name == $member1 or .name == $member2 or .name == $member3 or .name == $member4) and
          (.tags["fleet-e2e-atm"] == "true" or .tags["fleet-e2e-atm"] == "false") and
-         (.tags["fleet-e2e-afd"] == "true" or .tags["fleet-e2e-afd"] == "false") and
-         (.tags["fleet-e2e-auto-approval"] == "true" or .tags["fleet-e2e-auto-approval"] == "false") and
-         (if .tags["fleet-e2e-afd"] == "true" and .tags["fleet-e2e-auto-approval"] == "true" then
-            (.tags["fleet-e2e-test-principal"] | type == "string" and length > 0)
-          else true end)
+         (.tags["fleet-e2e-afd"] == "true" or .tags["fleet-e2e-afd"] == "false")
        else
          (.type | ascii_downcase) as $type |
          (($type == "microsoft.network/frontdoorwebapplicationfirewallpolicies" and
@@ -54,6 +50,10 @@ if ! jq -e --arg prefix "$E2E_RESOURCE_PREFIX" --arg run "$E2E_RUN_ID" --arg gro
 fi
 
 owned="$(jq --arg run "$E2E_RUN_ID" '[.[] | select(.tags["fleet-e2e-run"] == $run)]' <<<"$resources")"
+if jq -e 'any(.[]; .tags["fleet-e2e-afd"] == "true" and .tags["fleet-e2e-auto-approval"] == "true")' <<<"$owned" >/dev/null; then
+  echo "error: use the original setup revision to clean up legacy AFD test-caller grants" >&2
+  exit 1
+fi
 vnet_names="$(jq -r '.[] | select((.type | ascii_downcase) == "microsoft.network/virtualnetworks") | .name' <<<"$owned")"
 read_peerings() {
   local name="$1" vnet_id="$group_id/providers/Microsoft.Network/virtualNetworks/$1" peerings
@@ -96,15 +96,6 @@ hub_has_controllers="$(jq -r --arg hub "$HUB_AZURE_CLUSTER" '
   any(.[]; (.type | ascii_downcase) == "microsoft.containerservice/managedclusters" and .name == $hub and
     (.tags["fleet-e2e-atm"] == "true" or .tags["fleet-e2e-afd"] == "true"))
 ' <<<"$owned")"
-recorded_caller="$(jq -r --arg hub "$HUB_AZURE_CLUSTER" '
-  [.[] | select((.type | ascii_downcase) == "microsoft.containerservice/managedclusters" and .name == $hub and
-    .tags["fleet-e2e-afd"] == "true" and .tags["fleet-e2e-auto-approval"] == "true") |
-    .tags["fleet-e2e-test-principal"]] | first // ""
-' <<<"$owned")"
-if [[ -n "$recorded_caller" && "$recorded_caller" != "${E2E_TEST_PRINCIPAL_ID:-}" ]]; then
-  echo "error: E2E_TEST_PRINCIPAL_ID must match the principal recorded on this run" >&2
-  exit 1
-fi
 if [[ "$has_hub" == true && ( "$(jq 'length' <<<"$profiles")" -gt 0 ||
       "$hub_has_controllers" == true ) ]]; then
   hub="$(az aks show --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$AZURE_RESOURCE_GROUP" --name "$HUB_AZURE_CLUSTER" -o json)"
@@ -208,7 +199,7 @@ node_scope_json="$(jq -cn '$ARGS.positional' --args "${node_scopes[@]}")"
 kubelet_json="$(jq -cn '$ARGS.positional' --args "${kubelet_principals[@]}")"
 
 assignments="$(az role assignment list --subscription "$AZURE_SUBSCRIPTION_ID" --all --fill-principal-name false -o json)"
-selected_assignments="$(jq -c --arg group "$group_id" --arg caller "$recorded_caller" \
+selected_assignments="$(jq -c --arg group "$group_id" \
   --argjson principals "$principal_json" --argjson kubelets "$kubelet_json" --argjson nodeScopes "$node_scope_json" '
   [.[] |
   (.principalId) as $principal | (.scope | ascii_downcase) as $scope |
@@ -220,10 +211,9 @@ selected_assignments="$(jq -c --arg group "$group_id" --arg caller "$recorded_ca
         "ec156ff8-a8d1-4d15-830c-5b80698ca432", "de2b316d-7a2c-4143-b4cd-c148f6a355a1",
         "f1a07417-d97a-45cb-824c-7a7467783830"] | index($role)) != null) or
      (($nodeScopes | any((ascii_downcase) == $scope)) and
-      ((($kubelets | any(. == $principal)) and
-        (["acdd72a7-3385-48ef-bd42-f606fba81ae7", "4d97b98b-1d4f-4787-a291-c67834d212e7",
-          "de2b316d-7a2c-4143-b4cd-c148f6a355a1"] | index($role)) != null) or
-       ($caller != "" and $principal == $caller and $role == "4d97b98b-1d4f-4787-a291-c67834d212e7"))))
+      ($kubelets | any(. == $principal)) and
+      (["acdd72a7-3385-48ef-bd42-f606fba81ae7", "4d97b98b-1d4f-4787-a291-c67834d212e7",
+        "de2b316d-7a2c-4143-b4cd-c148f6a355a1"] | index($role)) != null))
   ) | {id, scope, name, principalId}]
 ' <<<"$assignments")"
 if ! jq -e 'all(.[];

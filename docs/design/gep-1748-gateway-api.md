@@ -1109,9 +1109,11 @@ state without requiring a Kubernetes edit to trigger progress. Correlate request
 AFD origin and distinguish Pending, Approved, Rejected, Disconnected and provisioning failures.
 Do not report `Programmed=True` before the required state has been observed.
 
-**Open action item:** Work with the AFD and PLS teams on approval automation, including request
-correlation and PLS-owner authorization. This is not an available capability or permission to
-enable broad auto-approval; the manual-approval milestone does not depend on it.
+Member-side approval runs whenever private-origin discovery is enabled. See the
+[approval proposal](gep-1748-private-link-auto-approval-proposal.md): the hub embeds a
+per-Service token in each origin request message and the member approves only matching Pending
+requests on its own discovered PLS, using scoped Azure permissions. Legacy requests still
+require manual approval.
 
 ### Discovery
 

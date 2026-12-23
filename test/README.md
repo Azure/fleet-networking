@@ -160,7 +160,7 @@ export AZURE_RESOURCE_GROUP=<YOUR-TEST-RESOURCE-GROUP>
 export E2E_RUN_ID=<unique-lowercase-run-id>
 # Recommended: use a separate kubeconfig for this run.
 export KUBECONFIG=<run-specific-kubeconfig-path>
-# Required for Traffic Manager and for AFD automatic approval: the object ID of the signed-in
+# Required for Traffic Manager only: the object ID of the signed-in
 # service principal (Azure Pipelines derives it with test/scripts/caller-object-id.sh).
 export E2E_TEST_PRINCIPAL_ID=<service-principal-object-id>
 ```
@@ -170,11 +170,9 @@ or its cleanup is active. Use at most 63 lowercase letters, digits and hyphens, 
 letter or digit. Setup does not check for existing run resources. Reusing an ID can overwrite
 or delete resources from another run. Existing kubeconfig contexts can also be overwritten; use
 a separate kubeconfig to avoid changing them.
-For local AFD auto-approval, sign in as the specified service principal; otherwise disable
-auto-approval and arrange manual approval by an authorized PLS owner.
 
 `make e2e-cleanup` removes only verified run-owned resources and **never deletes the resource
-group**. Keep the same run ID, kubeconfig and, for AFD auto-approval, principal ID for cleanup.
+group**. Keep the same run ID and kubeconfig for cleanup.
 If cleanup fails, inspect remaining resources before retrying; there is no automatic stale-run
 sweeper. Cleanup removes verified kubelet role assignments before deleting AKS clusters; other
 cluster identity grants remain until cluster teardown completes.
@@ -586,7 +584,7 @@ without disabling remaining eligible members. Confirmed empty, denied or
 unprogrammable intent disables the endpoint and removes owned route/origins,
 retaining Disabled roots for re-export; ambiguous reads authorize no mutation.
 Private Link approval, propagation and health remain independently verified;
-approval automation with the AFD/PLS teams remains an action item.
+member auto-approval runs with private-origin discovery and is not yet live-validated.
 For a deleting Gateway already bearing `networking.fleet.azure.com/afd-cleanup`, it can
 read and delete the owned AFD profile in the Gateway's bound resource group.
 This requires Azure profile read/delete permissions and Kubernetes access to read the
@@ -683,8 +681,10 @@ make e2e-cleanup
 Obtain live authorization before setup, not only before the test command.
 Setup builds/publishes the candidate and app, configures member private discovery,
 and installs the hub Gateway controller using the actual AKS kubelet identities.
-It grants member identities Reader on their own node resource groups and the hub
-identity CDN Profile Contributor on the test resource group. The public opt-in
+It grants member identities Reader and Network Contributor (for member-side PLS
+approval) on their own node resource groups and the hub identity CDN Profile
+Contributor on the test resource group. Production should scope approval to
+each PLS with a custom role. The public opt-in
 also enables the existing Gateway scenarios and the private HTTP proof; ATM
 remains independent. HTTP proof avoids HTTPS certificate fixtures, but the
 installer still installs the standard hub policy CRD and the controller retains
@@ -697,26 +697,13 @@ Setup also verifies both member AKS identities and their node resource groups'
 newly created PLS resources to be read without additional grants inside the test.
 The existing post-setup CI propagation window applies to these assignments.
 The setup operator needs role-assignment write/read permission on those scopes.
-The installer does not approve connections. **Approval remains asynchronous.**
-The standard AFD opt-in defaults its test-only exact-request approval helper on;
-setup grants the test caller Network Contributor on the verified member node
-resource groups. Set `ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL=false` for an authorized
-PLS owner to perform manual approval at the correlated checkpoint below.
-Production controller approval integration with the AFD/PLS teams remains an
-action item.
-
-For a focused, preinstalled proof outside the standard AFD opt-in, explicitly
-export `ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL=true` to select this E2E-only
-behavior; that focused path still defaults off. The temporary helper is marked
-`FIXME` for removal when AFD/PLS approval integration is available. After the
-all-member PLS request checkpoint, the **test caller**, not a controller, approves only
-uniquely correlated requests on the exact verified test PLS resources, then
-independently reads their approval state. It refuses missing, foreign, ambiguous
-or rejected requests and validates every target before writing. The caller needs
-`Microsoft.Network/privateLinkServices/privateEndpointConnections/write` and PLS
-read access on those exact scopes; arrange authorized access rather than
-broadening controller RBAC. This flag does not authorize a live run or bypass
-the normal observed graph, traffic, probe, withdrawal and cleanup checks.
+**Approval remains asynchronous.** The HTTP and HTTPS proofs rely on the
+member controllers to approve matching requests. The test runner only reads PLS
+connection state; it neither grants itself approval permission nor writes
+approvals. For a focused run against preinstalled controllers, enable member
+private-origin discovery and grant the [member identities the approval permissions](../charts/member-net-controller-manager/README.md#automatic-afd-private-link-approval).
+Do not approve requests manually during a proof; it should fail if any member
+does not approve its request.
 
 For an explicitly authorized **retained diagnostic**, also export
 `RETAIN_AFD_E2E_SETUP=true`. It defaults off and requires the public AFD opt-in.
@@ -740,7 +727,7 @@ AFD origin identities and drift/failure states are still checked. Null AFD
 status cannot establish approval or traffic readiness, but does not block
 otherwise verified configured programming or **PLS request correlation**.
 Already-approved requests are reported and not rewritten. Connection IDs are
-pinned at the checkpoint: later reads or automatic approval must match those
+pinned at the checkpoint: later reads must match those
 same requests, not replacements with a matching description.
 
 The proof automatically captures **all-member Unknown-state diagnostics** on
@@ -827,18 +814,17 @@ go test -v -count=1 -tags=e2e -run '^TestE2E$' -timeout=10h ./test/e2e \
   -ginkgo.json-report="${AFD_PROOF_REPORT}"
 ```
 
-Wait for **"PLS approval checkpoint captured"** and its correlated profile/
-PLS/connection targets before the PLS owner approves only those requests.
-Approval is asynchronous and manual by default; only the separate explicit
-E2E auto-approval opt-in automates it. Keep the Go runner's `-v` flag:
+Approval is asynchronous. **"PLS approval checkpoint captured"** reports the
+correlated profile/PLS/connection targets while the proof waits for the members.
+Keep the Go runner's `-v` flag:
 Ginkgo verbosity alone does not prevent `go test` from buffering test output,
-which would hide the live manual-approval checkpoint.
+which would hide live approval progress.
 PLS request discovery, PLS approval observation, enabled graph configuration,
 route/origin withdrawal and edge withdrawal each allow 45 minutes.
 The proof independently reads all exact PLS connections until every one is
 Approved, then starts a **fresh 45-minute configured graph observation window**; time spent
-waiting for manual approval cannot consume that propagation window. Early or
-staggered manual approval is supported. UTC phase starts/deadlines, completion
+waiting for approval cannot consume that propagation window. Early or
+staggered approvals are supported. UTC phase starts/deadlines, completion
 times, elapsed durations and approval state changes are logged and reported.
 These budgets allow slow control-plane observation without treating configuration
 alone as successful traffic proof. ARM configuration is polled every 15 seconds; ordinary
@@ -994,5 +980,6 @@ Delete only this run's verified resources; the shared resource group remains:
 make e2e-cleanup
 ```
 
-Cleanup requires the same `AZURE_RESOURCE_GROUP`, `E2E_RUN_ID`, `KUBECONFIG` and, for Traffic
-Manager or AFD auto-approval, `E2E_TEST_PRINCIPAL_ID` used by setup.
+Cleanup requires the same `AZURE_RESOURCE_GROUP`, `E2E_RUN_ID` and `KUBECONFIG`
+used by setup. For an older AFD run that granted approval to the test caller,
+use that run's original setup revision to clean up its legacy grant.

@@ -7,6 +7,7 @@ package serviceexport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
+	"go.goms.io/fleet-networking/pkg/common/privatelink"
 )
 
 // OriginLoadBalancerClient exposes only the Azure read needed for origin discovery.
@@ -30,6 +32,20 @@ type OriginLoadBalancerClient interface {
 type OriginPrivateLinkServiceClient interface {
 	List(context.Context, string) ([]*armnetwork.PrivateLinkService, error)
 }
+
+// PrivateLinkApprover exposes the Azure reads and writes needed to approve AFD requests on a member PLS.
+// *armnetwork.PrivateLinkServicesClient satisfies it.
+type PrivateLinkApprover interface {
+	Get(context.Context, string, string, *armnetwork.PrivateLinkServicesClientGetOptions) (armnetwork.PrivateLinkServicesClientGetResponse, error)
+	UpdatePrivateEndpointConnection(context.Context, string, string, string, armnetwork.PrivateEndpointConnection,
+		*armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionOptions) (armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionResponse, error)
+}
+
+const (
+	privateLinkConnectionPending  = "Pending"
+	privateLinkConnectionApproved = "Approved"
+	privateLinkApprovalFailed     = "PrivateLinkApprovalFailed"
+)
 
 const (
 	privateOriginRediscoveryInterval = 2 * time.Minute
@@ -111,6 +127,61 @@ func (r *Reconciler) discoverPrivateLinkOrigin(ctx context.Context, service *cor
 	origin.Ready = true
 	origin.Reason = "Ready"
 	return origin, nil
+}
+
+// approvePrivateLinkRequests approves Pending AFD requests on the Service's verified PLS whose
+// request message carries the hub-issued token for this Service. Every other connection,
+// including Rejected, Disconnected or untokened requests, is left untouched for the PLS owner.
+func (r *Reconciler) approvePrivateLinkRequests(ctx context.Context, service *corev1.Service, origin *fleetnetv1alpha1.PrivateLinkOrigin) (int, error) {
+	if r.AzurePrivateLinkApprover == nil {
+		return 0, errors.New("private link approval requires an Azure approval client")
+	}
+	id, err := arm.ParseResourceID(origin.ResourceID)
+	if err != nil {
+		return 0, fmt.Errorf("parse private link service ID: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// Re-read immediately before writing; discovery's list may be stale.
+	pls, err := r.AzurePrivateLinkApprover.Get(ctx, id.ResourceGroupName, id.Name, nil)
+	if err != nil {
+		return 0, fmt.Errorf("get private link service %q: %w", origin.ResourceID, err)
+	}
+	if !strings.EqualFold(ptr.Deref(pls.ID, ""), origin.ResourceID) || pls.Properties == nil {
+		return 0, fmt.Errorf("private link service %q no longer matches the discovered origin", origin.ResourceID)
+	}
+	suffix := " " + privatelink.ApprovalToken(string(service.UID), origin.ResourceID)
+	approved := 0
+	var errs []error
+	for _, connection := range pls.Properties.PrivateEndpointConnections {
+		if connection == nil || connection.Properties == nil || connection.Properties.PrivateLinkServiceConnectionState == nil {
+			continue
+		}
+		state := connection.Properties.PrivateLinkServiceConnectionState
+		description := ptr.Deref(state.Description, "")
+		if ptr.Deref(state.Status, "") != privateLinkConnectionPending || !strings.HasSuffix(description, suffix) {
+			continue
+		}
+		name := ptr.Deref(connection.Name, "")
+		if name == "" || !strings.EqualFold(ptr.Deref(connection.ID, ""), origin.ResourceID+"/privateEndpointConnections/"+name) {
+			errs = append(errs, fmt.Errorf("refusing connection %q outside private link service %q", ptr.Deref(connection.ID, ""), origin.ResourceID))
+			continue
+		}
+		update := *connection
+		properties := *connection.Properties
+		properties.PrivateLinkServiceConnectionState = &armnetwork.PrivateLinkServiceConnectionState{
+			Status:          ptr.To(privateLinkConnectionApproved),
+			Description:     ptr.To(strings.TrimSuffix(description, suffix)),
+			ActionsRequired: state.ActionsRequired,
+		}
+		update.Properties = &properties
+		if _, err := r.AzurePrivateLinkApprover.UpdatePrivateEndpointConnection(ctx, id.ResourceGroupName, id.Name, name, update, nil); err != nil {
+			errs = append(errs, fmt.Errorf("approve private endpoint connection %q: %w", name, err))
+			continue
+		}
+		approved++
+	}
+	return approved, errors.Join(errs...)
 }
 
 func findInternalFrontend(loadBalancers []*armnetwork.LoadBalancer, address netip.Addr) (*armnetwork.FrontendIPConfiguration, string) {

@@ -308,10 +308,10 @@ programmed-resource revocation evidence are provided by this slice.
 programs the Gateway without Kubernetes edits or restart. No public fallback,
 premature success, hot loop, duplicate resources or foreign-resource deletion.
 
-**External action item:** Work with AFD and PLS teams on approval automation,
-including authorization, request correlation, API permissions and failure semantics.
-Deliver it separately after agreement; do not grant broad auto-approval or make
-the manual-approval preview depend on an uncommitted service-team capability.
+**Approval automation:** Members with private-origin discovery automatically
+approve matching requests ([design](gep-1748-private-link-auto-approval-proposal.md)).
+Live Azure and scoped-RBAC validation remain open; the preview does not depend on
+member auto-approval.
 
 ## Phase 6: Package and prove the first private-origin vertical slice
 
@@ -707,8 +707,8 @@ An accepted ARM request or completed write call is not observed readiness.
 
 **P4 gate:** Manual approval alone, followed by observed Azure convergence, advances
 status without Kubernetes edits or restart. Unchanged desired intent still triggers
-necessary observation, but not redundant writes. Approval automation remains an
-external AFD/PLS-team action item, not a preview dependency.
+necessary observation, but not redundant writes. This preview gate does not
+depend on member auto-approval.
 
 ### Provider phase P5: Handle change, revocation and deletion without unsafe fallback
 

@@ -210,13 +210,9 @@ func TestPrivateHTTPApprovalOrigins(t *testing.T) {
 }
 
 type privateHTTPApprovalStub struct {
-	services    map[string]armnetwork.PrivateLinkService
-	writes      []string
-	readErr     error
-	readErrors  map[string]error
-	writeErr    error
-	keepPending bool
-	reads       int
+	services   map[string]armnetwork.PrivateLinkService
+	readErrors map[string]error
+	reads      int
 }
 
 func (s *privateHTTPApprovalStub) Get(_ context.Context, group, _ string, _ *armnetwork.PrivateLinkServicesClientGetOptions) (armnetwork.PrivateLinkServicesClientGetResponse, error) {
@@ -224,20 +220,7 @@ func (s *privateHTTPApprovalStub) Get(_ context.Context, group, _ string, _ *arm
 	if err := s.readErrors[group]; err != nil {
 		return armnetwork.PrivateLinkServicesClientGetResponse{}, err
 	}
-	return armnetwork.PrivateLinkServicesClientGetResponse{PrivateLinkService: s.services[group]}, s.readErr
-}
-
-func (s *privateHTTPApprovalStub) UpdatePrivateEndpointConnection(_ context.Context, group, _ string, name string,
-	request armnetwork.PrivateEndpointConnection, _ *armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionOptions) (armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionResponse, error) {
-	s.writes = append(s.writes, group+"/"+name)
-	if s.writeErr == nil && !s.keepPending {
-		for _, connection := range s.services[group].Properties.PrivateEndpointConnections {
-			if ptr.Deref(connection.Name, "") == name {
-				connection.Properties.PrivateLinkServiceConnectionState = request.Properties.PrivateLinkServiceConnectionState
-			}
-		}
-	}
-	return armnetwork.PrivateLinkServicesClientUpdatePrivateEndpointConnectionResponse{}, s.writeErr
+	return armnetwork.PrivateLinkServicesClientGetResponse{PrivateLinkService: s.services[group]}, nil
 }
 
 func privateHTTPApprovalFixture() (*privateHTTPApprovalStub, frontdoor.ResourceScope, frontdoor.RootRequests, []frontdoor.PrivateLinkPlan) {
@@ -256,7 +239,7 @@ func privateHTTPApprovalFixture() (*privateHTTPApprovalStub, frontdoor.ResourceS
 					ID: ptr.To(target + "/privateEndpointConnections/" + member), Name: ptr.To(member),
 					Properties: &armnetwork.PrivateEndpointConnectionProperties{
 						PrivateLinkServiceConnectionState: &armnetwork.PrivateLinkServiceConnectionState{
-							Status: ptr.To(privateHTTPLinkPending), Description: ptr.To("Fleet AFD private origin for owned-profile"),
+							Status: ptr.To(privateHTTPLinkPending), Description: ptr.To("Fleet AFD private origin for owned-profile approval-token"),
 						},
 					},
 				}},
@@ -292,6 +275,12 @@ func TestPrivateHTTPApprovalCollection(t *testing.T) {
 		{name: "rejected request", wantErr: true, change: func(s *privateHTTPApprovalStub) {
 			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Status = ptr.To("Rejected")
 		}},
+		{name: "wrong request owner", wantErr: true, change: func(s *privateHTTPApprovalStub) {
+			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Description = ptr.To("foreign profile")
+		}},
+		{name: "foreign connection identity", wantErr: true, change: func(s *privateHTTPApprovalStub) {
+			s.services["member-2"].Properties.PrivateEndpointConnections[0].ID = ptr.To("/foreign/connection")
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -300,8 +289,8 @@ func TestPrivateHTTPApprovalCollection(t *testing.T) {
 				tt.change(stub)
 			}
 			requests, err := collectPrivateHTTPApprovalRequests(context.Background(), stub, scope, roots, "proof", plans)
-			if (err != nil) != tt.wantErr || stub.reads != 2 || len(stub.writes) != 0 {
-				t.Fatalf("collection=%+v err=%v reads=%d writes=%v", requests, err, stub.reads, stub.writes)
+			if (err != nil) != tt.wantErr || stub.reads != 2 {
+				t.Fatalf("collection=%+v err=%v reads=%d", requests, err, stub.reads)
 			}
 			if tt.name == "first read failure still examines second" {
 				if !errors.Is(err, stub.readErrors["member-1"]) || !strings.Contains(err.Error(), "member-2") {
@@ -336,7 +325,9 @@ func TestPrivateHTTPApprovalSequence(t *testing.T) {
 		{member: "member-1", approved: true},
 	} {
 		if step.member != "" {
-			stub.services[step.member].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Status = ptr.To(privateHTTPLinkApproved)
+			state := stub.services[step.member].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState
+			state.Status = ptr.To(privateHTTPLinkApproved)
+			state.Description = ptr.To("Fleet AFD private origin for " + roots.ProfileName)
 		}
 		requests, err := collectPrivateHTTPApprovalRequests(context.Background(), stub, scope, roots, "proof", plans)
 		if err != nil {
@@ -346,8 +337,8 @@ func TestPrivateHTTPApprovalSequence(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = privateHTTPApprovalsComplete(requests)
-		if (err == nil) != step.approved || origins.OriginsConverged || len(stub.writes) != 0 {
-			t.Fatalf("premature approval/readiness or manual write: %v, origins=%+v writes=%v", err, origins, stub.writes)
+		if (err == nil) != step.approved || origins.OriginsConverged {
+			t.Fatalf("premature approval/readiness: %v, origins=%+v", err, origins)
 		}
 		if !step.approved {
 			for _, request := range requests {
@@ -357,6 +348,16 @@ func TestPrivateHTTPApprovalSequence(t *testing.T) {
 			}
 		}
 	}
+	connection := stub.services["member-2"].Properties.PrivateEndpointConnections[0]
+	connection.Name = ptr.To("replacement")
+	connection.ID = ptr.To(strings.TrimSuffix(*connection.ID, "member-2") + "replacement")
+	requests, err := collectPrivateHTTPApprovalRequests(context.Background(), stub, scope, roots, "proof", plans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privateHTTPApprovalIdentities(checkpoint, requests); err == nil {
+		t.Fatal("accepted a replacement request instead of the checkpointed approval")
+	}
 }
 
 func TestPrivateHTTPApprovalCollectionCanceled(t *testing.T) {
@@ -364,113 +365,9 @@ func TestPrivateHTTPApprovalCollectionCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	requests, err := collectPrivateHTTPApprovalRequests(ctx, stub, scope, roots, "proof", plans)
-	if !errors.Is(err, context.Canceled) || len(requests) != 0 || stub.reads != 0 || len(stub.writes) != 0 {
-		t.Fatalf("canceled collection performed work: requests=%+v err=%v reads=%d writes=%v", requests, err, stub.reads, stub.writes)
+	if !errors.Is(err, context.Canceled) || len(requests) != 0 || stub.reads != 0 {
+		t.Fatalf("canceled collection performed work: requests=%+v err=%v reads=%d", requests, err, stub.reads)
 	}
-}
-
-func TestPrivateHTTPTemporaryApproval(t *testing.T) {
-	tests := []struct {
-		name, flag string
-		change     func(*privateHTTPApprovalStub, []frontdoor.PrivateLinkPlan)
-		wantErr    bool
-		wantWrites int
-	}{
-		{name: "default off"},
-		{name: "explicit false", flag: privateHTTPDisabled},
-		{name: "invalid flag", flag: "yes", wantErr: true},
-		{name: "both exact requests", flag: privateHTTPEnabled, wantWrites: 2},
-		{name: "already approved is not written again", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.services["member-1"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Status = ptr.To(privateHTTPLinkApproved)
-		}, wantWrites: 1},
-		{name: "unrelated request is never approved", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.services["member-1"].Properties.PrivateEndpointConnections = append(s.services["member-1"].Properties.PrivateEndpointConnections,
-				&armnetwork.PrivateEndpointConnection{Properties: &armnetwork.PrivateEndpointConnectionProperties{
-					PrivateLinkServiceConnectionState: &armnetwork.PrivateLinkServiceConnectionState{
-						Status: ptr.To(privateHTTPLinkPending), Description: ptr.To("foreign request"),
-					},
-				}})
-		}, wantWrites: 2},
-		{name: "second target missing", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			delete(s.services, "member-2")
-		}, wantErr: true},
-		{name: "foreign target identity", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			pls := s.services["member-2"]
-			pls.ID = ptr.To("/foreign/privateLinkServices/proof")
-			s.services["member-2"] = pls
-		}, wantErr: true},
-		{name: "wrong request owner", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Description = ptr.To("foreign profile")
-		}, wantErr: true},
-		{name: "ambiguous owned requests", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			pls := s.services["member-2"]
-			pls.Properties.PrivateEndpointConnections = append(pls.Properties.PrivateEndpointConnections, pls.Properties.PrivateEndpointConnections[0])
-		}, wantErr: true},
-		{name: "foreign connection identity", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.services["member-2"].Properties.PrivateEndpointConnections[0].ID = ptr.To("/foreign/connection")
-		}, wantErr: true},
-		{name: "replaced correlated request is not approved", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			connection := s.services["member-2"].Properties.PrivateEndpointConnections[0]
-			connection.Name = ptr.To("replacement")
-			connection.ID = ptr.To(strings.TrimSuffix(*connection.ID, "member-2") + "replacement")
-		}, wantErr: true},
-		{name: "rejected request", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.services["member-2"].Properties.PrivateEndpointConnections[0].Properties.PrivateLinkServiceConnectionState.Status = ptr.To("Rejected")
-		}, wantErr: true},
-		{name: "duplicate target", flag: privateHTTPEnabled, change: func(_ *privateHTTPApprovalStub, plans []frontdoor.PrivateLinkPlan) {
-			plans[1] = plans[0]
-		}, wantErr: true},
-		{name: "outside proof namespace", flag: privateHTTPEnabled, change: func(_ *privateHTTPApprovalStub, plans []frontdoor.PrivateLinkPlan) {
-			plans[1].Target.ResourceID += "-foreign"
-		}, wantErr: true},
-		{name: "read failure", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.readErr = errors.New("PLS read denied")
-		}, wantErr: true},
-		{name: "write failure stops second approval", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.writeErr = errors.New("approval denied")
-		}, wantErr: true, wantWrites: 1},
-		{name: "write is not approval evidence", flag: privateHTTPEnabled, change: func(s *privateHTTPApprovalStub, _ []frontdoor.PrivateLinkPlan) {
-			s.keepPending = true
-		}, wantErr: true, wantWrites: 2},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL", tt.flag)
-			t.Setenv("ENABLE_AFD_PRIVATE_HTTP_PROOF", privateHTTPEnabled)
-			stub, scope, roots, plans := privateHTTPApprovalFixture()
-			checkpoint := make([]privateHTTPApprovalRequest, 0, len(plans))
-			for _, plan := range plans {
-				member := strings.Split(plan.Target.ResourceID, "/")[4]
-				checkpoint = append(checkpoint, privateHTTPApprovalRequest{
-					target: plan.Target.ResourceID, id: plan.Target.ResourceID + "/privateEndpointConnections/" + member,
-				})
-			}
-			if tt.change != nil {
-				tt.change(stub, plans)
-			}
-			err := approvePrivateHTTPRequests(context.Background(), stub, scope, roots, "proof", plans, checkpoint)
-			if (err != nil) != tt.wantErr || len(stub.writes) != tt.wantWrites {
-				t.Fatalf("approval error=%v, writes=%v; want error=%t, writes=%d", err, stub.writes, tt.wantErr, tt.wantWrites)
-			}
-			if (tt.flag == "" || tt.flag == privateHTTPDisabled || tt.flag == "yes") && stub.reads != 0 {
-				t.Fatalf("disabled/invalid approval flag made %d Azure reads", stub.reads)
-			}
-			if tt.name == "read failure" && !errors.Is(err, stub.readErr) ||
-				tt.name == "write failure stops second approval" && !errors.Is(err, stub.writeErr) {
-				t.Fatalf("SDK failure lost its cause: %v", err)
-			}
-		})
-	}
-	t.Run("proof disabled", func(t *testing.T) {
-		t.Setenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL", privateHTTPEnabled)
-		t.Setenv("ENABLE_AFD_PRIVATE_HTTP_PROOF", privateHTTPDisabled)
-		stub := &privateHTTPApprovalStub{}
-		err := approvePrivateHTTPRequests(context.Background(), stub, frontdoor.ResourceScope{},
-			frontdoor.RootRequests{}, "", nil, nil)
-		if err == nil || stub.reads != 0 || len(stub.writes) != 0 {
-			t.Fatalf("disabled proof permitted approval work: %v, %+v", err, stub)
-		}
-	})
 }
 
 func TestPrivateHTTPTimeoutBudgets(t *testing.T) {

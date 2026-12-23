@@ -99,7 +99,6 @@ jobs:
         AZURE_RESOURCE_GROUP: 'fleet-networking-e2e'
         E2E_RUN_ID: '$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
         ORIGIN_TLS_NAMESPACE: 'https-proof-$(E2E_RUN_ID)'
-        ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL: '$(ENABLE_AZURE_FRONT_DOOR)'
         RETAIN_AFD_E2E_SETUP: 'false'
         BUILDX_BUILDER_NAME: 'fleet-e2e-$(Build.BuildId)-$(SCENARIO)-$(System.JobAttempt)'
         KUBECONFIG: '$(Agent.TempDirectory)/fleet-e2e-kubeconfig'
@@ -202,9 +201,10 @@ jobs:
                 echo "error: service connection subscription does not match the E2E subscription" >&2
                 exit 1
               fi
-              # Role assignments to the test principal follow the service connection that runs this job.
-              E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
-              export E2E_TEST_PRINCIPAL_ID
+              if [[ "$ENABLE_TRAFFIC_MANAGER" == true ]]; then
+                E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
+                export E2E_TEST_PRINCIPAL_ID
+              fi
               make e2e-setup
 
         - bash: |
@@ -272,6 +272,4 @@ jobs:
             keepAzSessionActive: true
             inlineScript: |
               set -euo pipefail
-              E2E_TEST_PRINCIPAL_ID="$(bash test/scripts/caller-object-id.sh)"
-              export E2E_TEST_PRINCIPAL_ID
               make e2e-cleanup

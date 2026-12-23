@@ -44,30 +44,6 @@ printf '%s|%s|%s|%s\n' "$ENABLE_TRAFFIC_MANAGER" "$ENABLE_AZURE_FRONT_DOOR" "${E
 	}
 }
 
-func TestAFDStandardApprovalConfiguration(t *testing.T) {
-	tests := []struct {
-		name, afd, approval, want string
-		fails                     bool
-	}{
-		{"ordinary AFD automation", "true", "", "true|true", false},
-		{"explicit manual approvals", "true", "false", "true|false", false},
-		{"other suites stay off", "false", "", "false|false", false},
-		{"invalid approval", "true", "yes", "must be true or false", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			afdTestEnvironment(t)
-			t.Setenv("ENABLE_AZURE_FRONT_DOOR", tt.afd)
-			t.Setenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL", tt.approval)
-			output, err := runAFDScript(t, "-ec", `source ./e2e-config.sh
-printf '%s|%s\n' "$ENABLE_AZURE_FRONT_DOOR" "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL"`)
-			if (err != nil) != tt.fails || !strings.Contains(output, tt.want) {
-				t.Fatalf("standard approval selection: %s: %v", output, err)
-			}
-		})
-	}
-}
-
 func TestAFDStandardTestCommand(t *testing.T) {
 	for _, enabled := range []string{"false", "true"} {
 		t.Run(enabled, func(t *testing.T) {
@@ -211,7 +187,7 @@ func TestAFDSetupReaderScope(t *testing.T) {
 		missingBinding, fails                   bool
 		wantWrites                              int
 	}{
-		{"verified member groups", "member-1", "member-2", "", false, false, 5},
+		{"verified member groups", "member-1", "member-2", "", false, false, 7},
 		{"foreign first owner", "unrelated", "member-2", "", false, true, 0},
 		{"foreign second owner", "member-1", "unrelated", "", false, true, 0},
 		{"foreign second cluster", "member-1", "member-2", "/subscriptions/foreign/clusters/member-2", false, true, 0},
@@ -390,9 +366,49 @@ func TestAFDInstallationWithoutATM(t *testing.T) {
 			t.Errorf("missing installation prerequisite %q in %s", want, commands)
 		}
 	}
-	if strings.Contains(string(commands), "Network Contributor") || strings.Contains(string(commands), "approve") ||
-		strings.Count(string(commands), "role assignment create") != 5 {
+	// Only member identities get approval-capable roles, each on its own node group.
+	for _, member := range []string{"member-1", "member-2"} {
+		want := "--role Network Contributor --assignee-object-id " + afdCluster(member) + "-principal --assignee-principal-type ServicePrincipal --scope /subscriptions/test-subscription/resourceGroups/MC_" + afdCluster(member)
+		if !strings.Contains(string(commands), want) {
+			t.Errorf("missing member approval grant for %s", member)
+		}
+	}
+	if strings.Count(string(commands), "Network Contributor") != 2 || strings.Contains(string(commands), "approve") ||
+		strings.Count(string(commands), "role assignment create") != 7 {
 		t.Fatalf("installation exceeded the bounded role preparation: %s", commands)
+	}
+}
+
+func TestAFDCleanupApprovalMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name, legacy, want string
+	}{
+		{"member-only run reaches hub verification", "false", "verify tagged hub"},
+		{"legacy caller grants require the setup revision", "true", "use the original setup revision"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			afdTestEnvironment(t)
+			t.Setenv("AFD_TEST_LEGACY_GRANT", tt.legacy)
+			dir := t.TempDir()
+			writeAFDCommand(t, filepath.Join(dir, "az"), `#!/bin/bash
+set -euo pipefail
+case "$1 $2" in
+  "resource list")
+    jq -n --arg name "$HUB_AZURE_CLUSTER" --arg run "$E2E_RUN_ID" --arg legacy "$AFD_TEST_LEGACY_GRANT" '
+      [{name: $name, type: "Microsoft.ContainerService/managedClusters",
+        id: ("/subscriptions/test-subscription/resourceGroups/test-rg/providers/Microsoft.ContainerService/managedClusters/" + $name),
+        tags: ({"source":"fleet-networking", "fleet-e2e-run":$run, "fleet-e2e-atm":"false", "fleet-e2e-afd":"true"} +
+          (if $legacy == "true" then {"fleet-e2e-auto-approval":"true"} else {} end))}]' ;;
+  "aks show") echo "verify tagged hub" >&2; exit 23 ;;
+  *) echo "unexpected Azure operation: $*" >&2; exit 1 ;;
+esac
+`)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			output, err := runAFDScript(t, "./cleanup-shared-group.sh")
+			if err == nil || !strings.Contains(output, tt.want) {
+				t.Fatalf("cleanup preflight: output=%s error=%v", output, err)
+			}
+		})
 	}
 }
 
@@ -404,7 +420,6 @@ func afdTestEnvironment(t *testing.T) {
 	for _, name := range []string{
 		"ENABLE_TRAFFIC_MANAGER", "ENABLE_AZURE_FRONT_DOOR", "ENABLE_GATEWAY_API",
 		"ENABLE_AFD_PRIVATE_HTTP_PROOF", "AFD_PROOF_CONTROLLER_IMAGE", "REGISTRY",
-		"ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL",
 		"ENABLE_AFD_PRIVATE_HTTPS_PROOF",
 		"ORIGIN_TLS_NAMESPACE", "ORIGIN_TLS_HOSTNAME", "ORIGIN_AKV_NAME", "ORIGIN_AKV_CERT_NAME",
 		"ORIGIN_AKV_CERT_VERSION",
@@ -426,8 +441,6 @@ func afdTestEnvironment(t *testing.T) {
 	t.Setenv("AZURE_RESOURCE_GROUP", "test-rg")
 	t.Setenv("AZURE_NETWORK_SETTING", "shared-vnet")
 	t.Setenv("E2E_RUN_ID", "unit-afd-1")
-	t.Setenv("E2E_TEST_PRINCIPAL_ID", "44444444-4444-4444-4444-444444444444")
-	t.Setenv("ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL", "false")
 	// Legacy HTTP cases opt out explicitly; default-selection tests clear these.
 	t.Setenv("ENABLE_AFD_PRIVATE_HTTPS_PROOF", "false")
 	t.Setenv("TAG", "candidate")

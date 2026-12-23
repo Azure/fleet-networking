@@ -44,7 +44,7 @@ for member in member-1 member-2; do
   expected_group="$base/$node_group"
   if [[ "${cluster_id,,}" != "${expected_cluster,,}" || "${managed_by,,}" != "${cluster_id,,}" ||
         "${group_id,,}" != "${expected_group,,}" ]]; then
-    echo "error: refusing Reader grants outside verified member node resource groups" >&2
+    echo "error: refusing role grants outside verified member node resource groups" >&2
     exit 1
   fi
   clusters[$member]="$cluster"
@@ -75,11 +75,11 @@ for member in member-1 member-2; do
   az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role Reader \
     --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal \
     --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$node_group" >/dev/null
-  if [[ "$ENABLE_AFD_PRIVATE_LINK_AUTO_APPROVAL" == true ]]; then
-    az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role "Network Contributor" \
-      --assignee-object-id "$E2E_TEST_PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
-      --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$node_group" >/dev/null
-  fi
+  # Member-side AFD approval needs privateEndpointConnections/write on PLSes the test creates later.
+  # ponytail: node-group Network Contributor; use a custom PLS-scoped role outside disposable E2E.
+  az role assignment create --subscription "$AZURE_SUBSCRIPTION_ID" --role "Network Contributor" \
+    --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal \
+    --scope "/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$node_group" >/dev/null
   config="$(cloud_config "$client" "$node_group" "$location")"
   helm upgrade member-net-controller-manager ./charts/member-net-controller-manager \
     --kube-context "$member-admin" --namespace default --reuse-values \
