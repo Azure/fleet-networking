@@ -160,7 +160,7 @@ jobs:
             --leader-elect=false --metrics-bind-address=0)"
           address="$(docker port "$container" 8083/tcp)"
           for path in healthz readyz; do
-            curl --fail --silent --show-error --retry 20 --retry-connrefused \
+            curl --fail --silent --show-error --retry 20 --retry-all-errors \
               --retry-delay 1 --retry-max-time 30 --connect-timeout 1 --max-time 2 \
               "http://$address/$path"
           done
