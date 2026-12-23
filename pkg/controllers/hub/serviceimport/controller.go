@@ -136,6 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// To reduce reconcile failure, we'll keep retry until it succeeds.
 	clusters := make([]fleetnetv1alpha1.ClusterStatus, 0, len(change.noConflict))
+	seenClusters := make(map[fleetnetv1alpha1.ClusterID]struct{}, len(change.noConflict))
 	for _, v := range change.noConflict {
 		klog.V(3).InfoS("Marking internalServiceExport status as nonConflict", "serviceImport", serviceImportKRef, "internalServiceExport", klog.KObj(v))
 		if err := r.updateInternalServiceExportWithRetry(ctx, v, false); err != nil {
@@ -148,7 +149,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		clusters = append(clusters, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
+		if _, exists := seenClusters[fleetnetv1alpha1.ClusterID(clusterID)]; !exists {
+			seenClusters[fleetnetv1alpha1.ClusterID(clusterID)] = struct{}{}
+			clusters = append(clusters, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
+		}
 	}
 	if len(clusters) == 0 {
 		// At that time, all of internalServiceExports has been deleted.

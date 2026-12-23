@@ -87,6 +87,18 @@ func internalServiceExportForTest() *fleetnetv1alpha1.InternalServiceExport {
 	}
 }
 
+func internalServiceExportTestIndexerFunc(o client.Object) []string {
+	export, ok := o.(*fleetnetv1alpha1.InternalServiceExport)
+	if !ok {
+		return nil
+	}
+	key := export.Spec.ServiceReference.NamespacedName
+	if key == "" {
+		key = fmt.Sprintf("%s/%s", export.Spec.ServiceReference.Namespace, export.Spec.ServiceReference.Name)
+	}
+	return []string{key}
+}
+
 func internalServiceExportReconciler(client client.Client) *Reconciler {
 	return &Reconciler{
 		Client:        client,
@@ -291,11 +303,15 @@ func TestHandleDelete(t *testing.T) {
 					otherExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
 					otherExport.Spec.Ports = tc.serviceImport.Status.Ports
 					otherExport.Spec.ServiceReference.ClusterID = cluster.Cluster
+					otherExport.Status.Conditions = []metav1.Condition{
+						unconflictedServiceExportConflictCondition(testNamespace, testServiceName, otherExport.Generation),
+					}
 					objects = append(objects, otherExport)
 				}
 			}
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(internalServiceExportScheme(t)).
+				WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
 				WithObjects(objects...).
 				WithStatusSubresource(objects...).
 				Build()
@@ -350,6 +366,7 @@ func TestHandleDeleteRebuildsLegacyClusterMembership(t *testing.T) {
 	}
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(internalServiceExportScheme(t)).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
 		WithObjects(export, serviceImport).
 		WithStatusSubresource(export, serviceImport).
 		Build()
@@ -426,6 +443,7 @@ func TestHandleUpdateUsesMemberNamespaceClusterID(t *testing.T) {
 	}
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(internalServiceExportScheme(t)).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
 		WithObjects(export, serviceImport).
 		WithStatusSubresource(export, serviceImport).
 		Build()
@@ -441,6 +459,60 @@ func TestHandleUpdateUsesMemberNamespaceClusterID(t *testing.T) {
 	}
 	if len(got.Status.Clusters) != 1 || got.Status.Clusters[0].Cluster != testClusterID {
 		t.Fatalf("ServiceImport clusters = %v, want namespace-derived cluster %q", got.Status.Clusters, testClusterID)
+	}
+}
+
+func TestHandleUpdateRebuildsMembershipFromEligibleExportsInStableOrder(t *testing.T) {
+	ctx := context.Background()
+	export := internalServiceExportForTest()
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports: export.Spec.Ports,
+			Clusters: []fleetnetv1alpha1.ClusterStatus{
+				{Cluster: "member-2"},
+				{Cluster: testClusterID},
+				{Cluster: "legacy-member-three"},
+			},
+		},
+	}
+	memberTwoExport := internalServiceExportForTest()
+	memberTwoExport.Namespace = "fleet-member-member-2"
+	memberTwoExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+	memberTwoExport.Spec.ServiceReference.NamespacedName = testNamespace + "/" + testServiceName
+	memberTwoExport.Status.Conditions = []metav1.Condition{
+		unconflictedServiceExportConflictCondition(testNamespace, testServiceName, memberTwoExport.Generation),
+	}
+	memberThreeExport := internalServiceExportForTest()
+	memberThreeExport.Namespace = "fleet-member-member-3"
+	memberThreeExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+	memberThreeExport.Spec.ServiceReference.ClusterID = "legacy-member-three"
+	memberThreeExport.Spec.ServiceReference.NamespacedName = testNamespace + "/" + testServiceName
+	memberThreeExport.Status.Conditions = []metav1.Condition{
+		unconflictedServiceExportConflictCondition(testNamespace, testServiceName, memberThreeExport.Generation),
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(internalServiceExportScheme(t)).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
+		WithObjects(export, serviceImport, memberTwoExport, memberThreeExport).
+		WithStatusSubresource(export, serviceImport).
+		Build()
+
+	if _, err := internalServiceExportReconciler(fakeClient).handleUpdate(ctx, export); err != nil {
+		t.Fatalf("handleUpdate() error = %v", err)
+	}
+
+	got := &fleetnetv1alpha1.ServiceImport{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testServiceName}, got); err != nil {
+		t.Fatalf("get ServiceImport: %v", err)
+	}
+	want := []fleetnetv1alpha1.ClusterStatus{
+		{Cluster: "member-2"},
+		{Cluster: testClusterID},
+		{Cluster: "member-3"},
+	}
+	if diff := cmp.Diff(want, got.Status.Clusters); diff != "" {
+		t.Fatalf("ServiceImport clusters mismatch (-want, +got):\n%s", diff)
 	}
 }
 
@@ -1011,11 +1083,15 @@ func TestHandleUpdate(t *testing.T) {
 					otherExport.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
 					otherExport.Spec.Ports = tc.serviceImport.Status.Ports
 					otherExport.Spec.ServiceReference.ClusterID = cluster.Cluster
+					otherExport.Status.Conditions = []metav1.Condition{
+						unconflictedServiceExportConflictCondition(testNamespace, testServiceName, otherExport.Generation),
+					}
 					objects = append(objects, otherExport)
 				}
 			}
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(internalServiceExportScheme(t)).
+				WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
 				WithObjects(objects...).
 				WithStatusSubresource(objects...).
 				Build()

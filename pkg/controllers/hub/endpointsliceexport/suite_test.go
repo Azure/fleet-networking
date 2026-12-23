@@ -24,6 +24,7 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
 var (
@@ -71,6 +72,46 @@ func setUpResources() {
 		},
 	}
 	Expect(hubClient.Create(ctx, &memberNSInHub)).Should(Succeed())
+
+	for _, member := range []struct {
+		namespace string
+		clusterID string
+	}{
+		{namespace: hubNSForMemberA, clusterID: clusterIDForMemberA},
+		{namespace: hubNSForMemberB, clusterID: clusterIDForMemberB},
+		{namespace: hubNSForMemberC, clusterID: clusterIDForMemberC},
+	} {
+		serviceImport := unfulfilledAndRequestedServiceImport()
+		fulfillSvcImport(serviceImport)
+		serviceExport := &fleetnetv1alpha1.InternalServiceExport{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:  member.namespace,
+				Name:       memberUserNS + "-" + svcName,
+				Generation: 1,
+				Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+			},
+			Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+				Ports: serviceImport.Status.Ports,
+				ServiceReference: fleetnetv1alpha1.ExportedObjectReference{
+					ClusterID:      member.clusterID,
+					Namespace:      memberUserNS,
+					Name:           svcName,
+					NamespacedName: memberUserNS + "/" + svcName,
+					Kind:           "Service",
+				},
+			},
+		}
+		Expect(hubClient.Create(ctx, serviceExport)).Should(Succeed())
+		serviceExport.Status.Conditions = []metav1.Condition{{
+			Type:               string(fleetnetv1beta1.ServiceExportConflict),
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: serviceExport.Generation,
+			LastTransitionTime: metav1.Now(),
+			Reason:             "NoConflictFound",
+			Message:            "service work/app is exported without conflict",
+		}}
+		Expect(hubClient.Status().Update(ctx, serviceExport)).Should(Succeed())
+	}
 }
 
 func TestAPIs(t *testing.T) {

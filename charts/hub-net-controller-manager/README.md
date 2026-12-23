@@ -22,8 +22,10 @@ ValidatingAdmissionPolicy and binding for `EndpointSliceImport`, tied to this
 release's service account. Other identities cannot create or delete imports,
 change their spec, source annotations, or owner references; metadata-only member
 updates remain allowed. The `system:serviceaccount:kube-system:namespace-controller`
-identity can delete imports so namespace cleanup can proceed. Install only one
-hub networking release per hub.
+identity alone can delete imports so namespace cleanup can proceed. Configure the
+namespace controller to use this dedicated service-account identity; shared
+`system:kube-controller-manager` credentials are not exempt and can leave
+namespaces terminating. Install only one hub networking release per hub.
 See the [ownership guide](../../docs/toubleshooting/EndpointSliceImportOwnership.md)
 for policy and legacy import migration requirements.
 

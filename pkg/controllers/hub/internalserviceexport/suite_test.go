@@ -110,6 +110,14 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
+	Expect(mgr.GetFieldIndexer().IndexField(ctx, &fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, func(o client.Object) []string {
+		export, ok := o.(*fleetnetv1alpha1.InternalServiceExport)
+		if !ok {
+			return nil
+		}
+		return []string{export.Spec.ServiceReference.NamespacedName}
+	})).To(Succeed())
+
 	err = (&Reconciler{
 		Client:        mgr.GetClient(),
 		RetryInternal: 10 * time.Millisecond,

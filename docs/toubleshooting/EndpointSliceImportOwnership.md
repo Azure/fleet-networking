@@ -22,8 +22,11 @@ Once ownership is recorded, only the recorded source can update or withdraw the 
 The hub networking Helm chart installs a denial policy and binding that reserve import creation,
 deletion, spec changes, and source-annotation changes for the hub networking service account.
 Member updates that leave the spec and source annotations unchanged, including finalizer and metrics
-updates, still work. The Kubernetes controller manager is exempt so namespace deletion can clean up
-imports.
+updates, still work. The only namespace-cleanup exception is DELETE by
+`system:serviceaccount:kube-system:namespace-controller`; configure the namespace controller to use
+that dedicated identity. The policy does not exempt `system:kube-controller-manager`, so deployments
+that share controller-manager credentials may leave namespaces terminating when import deletion is
+denied.
 
 For deployments that do not use the chart, install equivalent admission protection for the actual hub
 writer before rolling out the ownership-aware controller. Keep the policy, its binding, and the hub writer

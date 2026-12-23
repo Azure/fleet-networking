@@ -147,3 +147,24 @@ Validation passed:
 - `go vet` and configured `golangci-lint` on all three packages.
 - `go test -tags=helm ./test/helm` and `helm lint charts/hub-net-controller-manager`.
 - `git diff --check`.
+
+## PR #482 next review round
+
+The user approved addressing six new comments and explicitly wants legacy EndpointSliceImport adoption to remain automatic in normal reconciliation.
+
+1. [x] Require a live, processed InternalServiceExport matching the ServiceImport and ports before distributing or adopting an EndpointSliceImport; keep retry/event-driven automatic migration.
+2. [x] Deduplicate namespace-derived cluster IDs while ServiceImport resolves multiple exports in one member namespace.
+3. [x] Resolve InternalServiceExport membership from the service-reference index, preserving existing member order where possible.
+4. [x] Make Traffic Manager ignore inactive, unprocessed, or port-mismatched exports and report multiple eligible exports in one cluster as ambiguous.
+5. [x] Document the dedicated namespace-controller service-account prerequisite without broadening the policy exemption.
+6. [x] Add targeted regressions; run affected suites, lint, and vet; reply to/resolve all six review threads.
+
+Automatic adoption remains enabled; the new eligibility check only prevents stale ServiceImport status from claiming an ineligible source.
+
+Validation passed:
+
+- Envtest-backed package suites: `endpointsliceexport`, `internalserviceexport`,
+  `serviceimport`, and `trafficmanagerbackend`.
+- `go vet` on the four affected hub packages and repository-configured `make lint`
+  with `GOTOOLCHAIN=auto`.
+- `git diff --check`.

@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
@@ -26,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
+	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/apiretry"
 	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
@@ -260,19 +263,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	klog.V(4).InfoS("EndpointSliceImports to withdraw", "count", len(endpointSliceImportsToWithdraw))
 	klog.V(4).InfoS("EndpointSliceImports to create or update", "count", len(endpointSlicesImportsToCreateOrUpdate))
-	hasConflict := false
-	for _, endpointSliceImport := range conflictedEndpointSliceImports {
-		if _, requested := svcInUseBy.MemberClusters[fleetnetv1alpha1.ClusterNamespace(endpointSliceImport.Namespace)]; requested {
-			hasConflict = true
-		}
-		klog.ErrorS(errEndpointSliceImportConflict,
-			"EndpointSliceImport with the same name is not distributed from this EndpointSliceExport; leaving it untouched",
-			"endpointSliceImport", klog.KObj(endpointSliceImport),
-			"endpointSliceExport", endpointSliceExportRef,
-			"recordedSourceNamespace", endpointSliceImport.Annotations[endpointSliceImportSourceNamespaceAnnotation],
-			"recordedSourceName", endpointSliceImport.Annotations[endpointSliceImportSourceNameAnnotation],
-			"recordedSourceUID", endpointSliceImport.Annotations[endpointSliceImportSourceUIDAnnotation])
-	}
+	hasConflict := logConflictedEndpointSliceImports(conflictedEndpointSliceImports, svcInUseBy, endpointSliceExport)
 
 	// Delete distributed EndpointSlices that are no longer needed.
 	//
@@ -303,23 +294,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// len(endpointSliceImportsToCreateOrUpdate) is at most 1. However, this behavior is subject to change as fleet
 	// networking evolves, and for future compatibility reasons, the function assumes that a Service might have been
 	// imported to multiple clusters.
-	sourceClusterID, err := hubconfig.MemberClusterIDFromNamespace(endpointSliceExport.Namespace)
+	sourceAccepted, hasMatchingServiceExport, err := r.endpointSliceExportSourceStatus(ctx, svcImport, endpointSliceExport)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	sourceAccepted := false
-	for _, cluster := range svcImport.Status.Clusters {
-		if sourceClusterID == cluster.Cluster {
-			sourceAccepted = true
-			break
+	if !sourceAccepted || !hasMatchingServiceExport {
+		klog.V(2).InfoS("EndpointSliceExport is waiting for matching ServiceImport membership and an active InternalServiceExport",
+			"serviceImport", svcImportRef,
+			"endpointSliceExport", endpointSliceExportRef,
+			"sourceAccepted", sourceAccepted,
+			"hasMatchingServiceExport", hasMatchingServiceExport)
+		if sourceAccepted || hasMatchingServiceExport || hasConflict {
+			return ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
 		}
+		return ctrl.Result{}, nil
 	}
 	for idx := range endpointSlicesImportsToCreateOrUpdate {
-		if !sourceAccepted {
-			klog.V(2).InfoS("EndpointSliceExport source is not accepted by ServiceImport; skipping distribution",
-				"serviceImport", svcImportRef, "endpointSliceExport", endpointSliceExportRef)
-			break
-		}
 		key := client.ObjectKeyFromObject(endpointSlicesImportsToCreateOrUpdate[idx])
 		klog.V(4).InfoS("Create/update endpointSliceImport",
 			"endpointSliceImport", key,
@@ -359,6 +349,61 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func logConflictedEndpointSliceImports(conflicts []*fleetnetv1alpha1.EndpointSliceImport, serviceInUseBy *fleetnetv1alpha1.ServiceInUseBy, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) bool {
+	hasConflict := false
+	for _, endpointSliceImport := range conflicts {
+		if _, requested := serviceInUseBy.MemberClusters[fleetnetv1alpha1.ClusterNamespace(endpointSliceImport.Namespace)]; requested {
+			hasConflict = true
+		}
+		klog.ErrorS(errEndpointSliceImportConflict,
+			"EndpointSliceImport with the same name is not distributed from this EndpointSliceExport; leaving it untouched",
+			"endpointSliceImport", klog.KObj(endpointSliceImport),
+			"endpointSliceExport", klog.KObj(endpointSliceExport),
+			"recordedSourceNamespace", endpointSliceImport.Annotations[endpointSliceImportSourceNamespaceAnnotation],
+			"recordedSourceName", endpointSliceImport.Annotations[endpointSliceImportSourceNameAnnotation],
+			"recordedSourceUID", endpointSliceImport.Annotations[endpointSliceImportSourceUIDAnnotation])
+	}
+	return hasConflict
+}
+
+func (r *Reconciler) endpointSliceExportSourceStatus(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) (bool, bool, error) {
+	sourceClusterID, err := hubconfig.MemberClusterIDFromNamespace(endpointSliceExport.Namespace)
+	if err != nil {
+		return false, false, err
+	}
+	sourceAccepted := false
+	for _, cluster := range serviceImport.Status.Clusters {
+		if sourceClusterID == cluster.Cluster {
+			sourceAccepted = true
+			break
+		}
+	}
+	hasMatchingServiceExport, err := r.hasMatchingInternalServiceExport(ctx, serviceImport, endpointSliceExport)
+	return sourceAccepted, hasMatchingServiceExport, err
+}
+
+func (r *Reconciler) hasMatchingInternalServiceExport(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) (bool, error) {
+	exports := &fleetnetv1alpha1.InternalServiceExportList{}
+	if err := r.hubAPIReader.List(ctx, exports, client.InNamespace(endpointSliceExport.Namespace)); err != nil {
+		return false, err
+	}
+	for i := range exports.Items {
+		export := &exports.Items[i]
+		if export.DeletionTimestamp == nil &&
+			controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer) &&
+			export.Spec.ServiceReference.Namespace == serviceImport.Namespace &&
+			export.Spec.ServiceReference.Name == serviceImport.Name &&
+			equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
+			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+			if conflictCondition != nil && conflictCondition.Status == metav1.ConditionFalse &&
+				conflictCondition.ObservedGeneration >= export.Generation {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (r *Reconciler) syncEndpointSliceImport(ctx context.Context, endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {

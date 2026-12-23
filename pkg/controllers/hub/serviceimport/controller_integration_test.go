@@ -243,6 +243,26 @@ var _ = Describe("Test ServiceImport Controller", func() {
 			}, timeout, interval).Should(Equal([]fleetnetv1alpha1.ClusterStatus{{Cluster: testClusterID}}))
 		})
 
+		It("deduplicates cluster membership when one member has multiple exports for the same Service", func() {
+			internalServiceExportAA.Namespace = testMemberClusterA
+			internalServiceExportAA.Name = testNamespace + "-" + testServiceName + "-duplicate"
+			internalServiceExportAA.Spec.ServiceReference.ClusterID = "legacy-member-id"
+			Expect(k8sClient.Create(ctx, internalServiceExportA)).Should(Succeed())
+			Expect(k8sClient.Create(ctx, internalServiceExportAA)).Should(Succeed())
+			serviceImport = &fleetnetv1alpha1.ServiceImport{
+				ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+			}
+			Expect(k8sClient.Create(ctx, serviceImport)).Should(Succeed())
+
+			Eventually(func() []fleetnetv1alpha1.ClusterStatus {
+				var got fleetnetv1alpha1.ServiceImport
+				if err := k8sClient.Get(ctx, serviceImportKey, &got); err != nil {
+					return nil
+				}
+				return got.Status.Clusters
+			}, timeout, interval).Should(Equal([]fleetnetv1alpha1.ClusterStatus{{Cluster: testClusterID}}))
+		})
+
 		It("There are no internalServiceExports and serviceImport should be deleted", func() {
 			By("Creating serviceImport")
 			serviceImport = &fleetnetv1alpha1.ServiceImport{

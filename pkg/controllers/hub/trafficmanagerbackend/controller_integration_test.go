@@ -54,6 +54,15 @@ func resetTrafficManagerBackendMetricsRegistry() {
 	trafficManagerBackendStatusLastTimestampSeconds.Reset()
 }
 
+func deletePendingTrafficManagerBackendMetric(backend *fleetnetv1beta1.TrafficManagerBackend) {
+	trafficManagerBackendStatusLastTimestampSeconds.DeleteLabelValues(
+		backend.Namespace, backend.Name, strconv.FormatInt(backend.Generation, 10),
+		string(fleetnetv1beta1.TrafficManagerBackendConditionAccepted),
+		string(metav1.ConditionUnknown),
+		string(fleetnetv1beta1.TrafficManagerBackendReasonPending),
+	)
+}
+
 func trafficManagerBackendForTest(name, profileName, serviceImportName string) *fleetnetv1beta1.TrafficManagerBackend {
 	return &fleetnetv1beta1.TrafficManagerBackend{
 		ObjectMeta: metav1.ObjectMeta{
@@ -126,6 +135,13 @@ func updateTrafficManagerProfileStatusToTrue(ctx context.Context, profile *fleet
 	}
 	meta.SetStatusCondition(&profile.Status.Conditions, cond)
 	Expect(k8sClient.Status().Update(ctx, profile)).Should(Succeed())
+}
+
+func updateInternalServiceExportProcessedGeneration(ctx context.Context, export *fleetnetv1alpha1.InternalServiceExport) {
+	conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+	Expect(conflictCondition).NotTo(BeNil())
+	conflictCondition.ObservedGeneration = export.Generation
+	Expect(k8sClient.Status().Update(ctx, export)).Should(Succeed())
 }
 
 // validateTrafficManagerBackendMetricsEmitted validates the trafficManagerBackend status metrics are emitted and are emitted in the correct order.
@@ -801,6 +817,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[2], // not found internalServiceExport
@@ -922,6 +939,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[0], // valid endpoint
@@ -972,6 +990,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[0], // valid endpoint
@@ -1042,6 +1061,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
 			internalServiceExport.Spec.Weight = ptr.To(int64(2))
 			Expect(k8sClient.Update(ctx, internalServiceExport)).Should(Succeed(), "failed to create internalServiceExport")
+			updateInternalServiceExportProcessedGeneration(ctx, internalServiceExport)
 		})
 
 		It("Validating trafficManagerBackend", func() {
@@ -1090,6 +1110,8 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			validator.ValidateTrafficManagerBackendConsistently(ctx, k8sClient, &want)
 
 			By("By validating the status metrics")
+			// A spec update can briefly make the export's processed generation stale.
+			deletePendingTrafficManagerBackendMetric(backend)
 			// Metrics are sorted by timestamp
 			// * false
 			// * true
@@ -1099,6 +1121,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[4], // would fail to create atm endpoint
@@ -1152,6 +1175,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[5], // would fail to create atm endpoint
@@ -1190,6 +1214,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 		It("Updating the ServiceImport status", func() {
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[0], // valid endpoint
@@ -1244,6 +1269,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
 			internalServiceExport.Spec.IsInternalLoadBalancer = true
 			Expect(k8sClient.Update(ctx, internalServiceExport)).Should(Succeed(), "failed to create internalServiceExport")
+			updateInternalServiceExportProcessedGeneration(ctx, internalServiceExport)
 		})
 
 		It("Validating trafficManagerBackend", func() {
@@ -1263,10 +1289,11 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 			By("By validating the status metrics")
 			// Metrics are sorted by timestamp
-			// * unknown
 			// * true
+			// * unknown (the export update can briefly make its processed generation stale)
 			// * false
 			wantMetrics = wantMetrics[1:] // The new one will overwrite the first one.
+			wantMetrics[0] = generateMetrics(backend, buildUnknownCondition(backend.Generation)[0])
 			wantMetrics = append(wantMetrics, generateMetrics(backend, want.Status.Conditions[0]))
 			validateTrafficManagerBackendMetricsEmitted(wantMetrics...)
 		})
@@ -1276,6 +1303,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
 			internalServiceExport.Spec.IsInternalLoadBalancer = false
 			Expect(k8sClient.Update(ctx, internalServiceExport)).Should(Succeed(), "failed to create internalServiceExport")
+			updateInternalServiceExportProcessedGeneration(ctx, internalServiceExport)
 		})
 
 		It("Validating trafficManagerBackend", func() {
@@ -1310,10 +1338,11 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 
 			By("By validating the status metrics")
 			// Metrics are sorted by timestamp
-			// * unknown
 			// * false
+			// * unknown (the export update can briefly make its processed generation stale)
 			// * true
 			wantMetrics = append(wantMetrics[:1], wantMetrics[2:]...) // The new one will overwrite the middle one.
+			wantMetrics[0] = generateMetrics(backend, buildUnknownCondition(backend.Generation)[0])
 			wantMetrics = append(wantMetrics, generateMetrics(backend, want.Status.Conditions[0]))
 			validateTrafficManagerBackendMetricsEmitted(wantMetrics...)
 		})
@@ -1413,6 +1442,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			// The test is running in sequence, so it's safe to set this value.
 			fakeprovider.EnableEndpointForbiddenErr()
 			serviceImport.Status = fleetnetv1alpha1.ServiceImportStatus{
+				Ports: internalServiceExports[0].Spec.Ports,
 				Clusters: []fleetnetv1alpha1.ClusterStatus{
 					{
 						Cluster: memberClusterNames[6], // 403 error

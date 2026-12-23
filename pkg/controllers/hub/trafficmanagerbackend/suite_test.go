@@ -19,10 +19,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -32,6 +34,7 @@ import (
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/eventrecorder"
 	"go.goms.io/fleet-networking/pkg/common/hubconfig"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 	"go.goms.io/fleet-networking/test/common/trafficmanager/fakeprovider"
 )
 
@@ -344,7 +347,18 @@ var _ = BeforeSuite(func() {
 		Expect(k8sClient.Create(ctx, &ns)).Should(Succeed())
 
 		By(fmt.Sprintf("Create internalServiceExport %v", internalServiceExports[i].Name))
-		Expect(k8sClient.Create(ctx, &internalServiceExports[i])).Should(Succeed(), "failed to create internalServiceExport")
+		serviceExport := &internalServiceExports[i]
+		controllerutil.AddFinalizer(serviceExport, objectmeta.InternalServiceExportFinalizer)
+		Expect(k8sClient.Create(ctx, serviceExport)).Should(Succeed(), "failed to create internalServiceExport")
+		serviceExport.Status.Conditions = []metav1.Condition{{
+			Type:               string(fleetnetv1beta1.ServiceExportConflict),
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: serviceExport.Generation,
+			LastTransitionTime: metav1.Now(),
+			Reason:             "NoConflictFound",
+			Message:            "service export is not conflicted",
+		}}
+		Expect(k8sClient.Status().Update(ctx, serviceExport)).Should(Succeed(), "failed to update internalServiceExport status")
 	}
 
 	go func() {
@@ -359,7 +373,16 @@ var _ = AfterSuite(func() {
 
 	for i, name := range memberClusterNames {
 		By(fmt.Sprintf("Delete internalServiceExport %v", internalServiceExports[i].Name))
-		Expect(k8sClient.Delete(ctx, &internalServiceExports[i])).Should(Succeed(), "failed to delete internalServiceExport")
+		serviceExport := &fleetnetv1alpha1.InternalServiceExport{}
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&internalServiceExports[i]), serviceExport); err != nil {
+				return err
+			}
+			controllerutil.RemoveFinalizer(serviceExport, objectmeta.InternalServiceExportFinalizer)
+			return k8sClient.Update(ctx, serviceExport)
+		})
+		Expect(err).Should(Succeed(), "failed to remove internalServiceExport finalizer")
+		Expect(k8sClient.Delete(ctx, serviceExport)).Should(Succeed(), "failed to delete internalServiceExport")
 
 		By(fmt.Sprintf("Delete member cluster system namespace %v", name))
 		ns := corev1.Namespace{

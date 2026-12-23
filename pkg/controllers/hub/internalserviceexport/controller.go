@@ -9,7 +9,7 @@ package internalserviceexport
 
 import (
 	"context"
-	"fmt"
+	"sort"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -30,6 +29,8 @@ import (
 	"go.goms.io/fleet-networking/pkg/common/hubconfig"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
+
+const exportedServiceFieldNamespacedName = ".spec.serviceReference.namespacedName"
 
 // Reconciler reconciles a InternalServiceExport object.
 type Reconciler struct {
@@ -127,61 +128,70 @@ func (r *Reconciler) handleDelete(ctx context.Context, internalServiceExport *fl
 
 // Rebuild membership from hub object metadata because older statuses may contain member-supplied cluster IDs.
 func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, currentExport *fleetnetv1alpha1.InternalServiceExport) error {
-	namespaces := make([]string, 0, len(serviceImport.Status.Clusters)+1)
-	seenNamespaces := make(map[string]struct{}, len(serviceImport.Status.Clusters)+1)
-	addNamespace := func(namespace string) {
-		if _, exists := seenNamespaces[namespace]; !exists {
-			seenNamespaces[namespace] = struct{}{}
-			namespaces = append(namespaces, namespace)
-		}
+	serviceName := types.NamespacedName{Namespace: serviceImport.Namespace, Name: serviceImport.Name}
+	exports := &fleetnetv1alpha1.InternalServiceExportList{}
+	if err := r.List(ctx, exports, client.MatchingFields{exportedServiceFieldNamespacedName: serviceName.String()}); err != nil {
+		return err
 	}
-	for _, cluster := range serviceImport.Status.Clusters {
-		if len(validation.IsDNS1123Label(cluster.Cluster)) == 0 {
-			addNamespace(fmt.Sprintf(hubconfig.HubNamespaceNameFormat, cluster.Cluster))
-		}
-	}
-	addNamespace(currentExport.Namespace)
 
-	clusterIDs := make([]fleetnetv1alpha1.ClusterStatus, 0, len(namespaces))
-	seenClusters := make(map[string]struct{}, len(namespaces))
-	addExport := func(export *fleetnetv1alpha1.InternalServiceExport) error {
+	eligibleClusters := make(map[string]struct{}, len(exports.Items)+1)
+	addExport := func(export *fleetnetv1alpha1.InternalServiceExport, current bool) error {
 		if export.DeletionTimestamp != nil ||
+			(!current && !controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer)) ||
 			export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
 			export.Spec.ServiceReference.Name != serviceImport.Name ||
 			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
 			return nil
 		}
+		if !current {
+			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+			if conflictCondition == nil || conflictCondition.Status != metav1.ConditionFalse ||
+				conflictCondition.ObservedGeneration < export.Generation {
+				return nil
+			}
+		}
 		clusterID, err := hubconfig.MemberClusterIDFromNamespace(export.Namespace)
 		if err != nil {
 			return err
 		}
-		if _, exists := seenClusters[clusterID]; !exists {
-			seenClusters[clusterID] = struct{}{}
-			clusterIDs = append(clusterIDs, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
-		}
+		eligibleClusters[clusterID] = struct{}{}
 		return nil
 	}
-
-	for _, namespace := range namespaces {
-		exports := &fleetnetv1alpha1.InternalServiceExportList{}
-		if err := r.List(ctx, exports, client.InNamespace(namespace)); err != nil {
+	for i := range exports.Items {
+		export := &exports.Items[i]
+		if export.Namespace == currentExport.Namespace && export.Name == currentExport.Name {
+			continue
+		}
+		if err := addExport(export, false); err != nil {
 			return err
 		}
-		for i := range exports.Items {
-			export := &exports.Items[i]
-			if export.Namespace == currentExport.Namespace && export.Name == currentExport.Name {
-				continue
-			}
-			if !controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer) {
-				continue
-			}
-			if err := addExport(export); err != nil {
-				return err
+	}
+	if err := addExport(currentExport, true); err != nil {
+		return err
+	}
+
+	clusterIDs := make([]fleetnetv1alpha1.ClusterStatus, 0, len(eligibleClusters))
+	seenClusters := make(map[string]struct{}, len(eligibleClusters))
+	appendCluster := func(clusterID string) {
+		if _, exists := eligibleClusters[clusterID]; exists {
+			if _, seen := seenClusters[clusterID]; !seen {
+				seenClusters[clusterID] = struct{}{}
+				clusterIDs = append(clusterIDs, fleetnetv1alpha1.ClusterStatus{Cluster: clusterID})
 			}
 		}
 	}
-	if err := addExport(currentExport); err != nil {
-		return err
+	for _, cluster := range serviceImport.Status.Clusters {
+		appendCluster(cluster.Cluster)
+	}
+	newClusters := make([]string, 0, len(eligibleClusters)-len(seenClusters))
+	for clusterID := range eligibleClusters {
+		if _, exists := seenClusters[clusterID]; !exists {
+			newClusters = append(newClusters, clusterID)
+		}
+	}
+	sort.Strings(newClusters)
+	for _, clusterID := range newClusters {
+		appendCluster(clusterID)
 	}
 
 	if len(clusterIDs) == 0 {

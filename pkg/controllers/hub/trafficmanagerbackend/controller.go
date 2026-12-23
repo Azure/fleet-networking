@@ -546,8 +546,19 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 		}
 		return nil, nil, listErr
 	}
-	internalServiceExportMap := make(map[string]*fleetnetv1alpha1.InternalServiceExport, len(internalServiceExportList.Items))
+	internalServiceExportMap := make(map[string][]*fleetnetv1alpha1.InternalServiceExport, len(internalServiceExportList.Items))
 	for i, export := range internalServiceExportList.Items {
+		if export.DeletionTimestamp != nil ||
+			!controllerutil.ContainsFinalizer(&internalServiceExportList.Items[i], objectmeta.InternalServiceExportFinalizer) ||
+			export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
+			export.Spec.ServiceReference.Name != serviceImport.Name ||
+			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
+			continue
+		}
+		conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+		if !condition.IsConditionStatusFalse(conflictCondition, export.Generation) {
+			continue
+		}
 		clusterID, err := clusterIDForInternalServiceExport(&internalServiceExportList.Items[i])
 		if err != nil {
 			klog.ErrorS(err, "Ignoring InternalServiceExport with invalid cluster identity",
@@ -562,15 +573,15 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 				"clusterID", export.Spec.ServiceReference.ClusterID,
 				"namespaceClusterID", clusterID)
 		}
-		internalServiceExportMap[clusterID] = &internalServiceExportList.Items[i]
+		internalServiceExportMap[clusterID] = append(internalServiceExportMap[clusterID], &internalServiceExportList.Items[i])
 	}
 
 	desiredEndpoints := make(map[string]desiredEndpoint, len(serviceImport.Status.Clusters)) // key is the endpoint name
 	invalidServices := make(map[string]error, len(serviceImport.Status.Clusters))            // key is cluster name
 	var totalWeight int64
 	for _, clusterStatus := range serviceImport.Status.Clusters {
-		internalServiceExport, ok := internalServiceExportMap[clusterStatus.Cluster]
-		if !ok {
+		internalServiceExport := internalServiceExportMap[clusterStatus.Cluster]
+		if len(internalServiceExport) == 0 {
 			getErr := fmt.Errorf("failed to find the internalServiceExport for the cluster %q", clusterStatus.Cluster)
 			// Usually controller should update the serviceImport status first before deleting the internalServiceImport.
 			// It could happen that the current serviceImport has stale information.
@@ -579,12 +590,17 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 			setUnknownCondition(backend, fmt.Sprintf("Failed to find the exported service %q for %q: %v", namespaceName, clusterStatus.Cluster, getErr))
 			return nil, nil, r.updateTrafficManagerBackendStatus(ctx, backend)
 		}
-		if err := isValidTrafficManagerEndpoint(internalServiceExport); err != nil {
+		if len(internalServiceExport) > 1 {
+			invalidServices[clusterStatus.Cluster] = fmt.Errorf("multiple eligible internalServiceExports found for cluster %q", clusterStatus.Cluster)
+			continue
+		}
+		export := internalServiceExport[0]
+		if err := isValidTrafficManagerEndpoint(export); err != nil {
 			invalidServices[clusterStatus.Cluster] = err
 			klog.V(2).InfoS("Invalid service for TrafficManager endpoint", "trafficManagerBackend", backendKObj, "serviceImport", serviceImportKObj, "clusterID", clusterStatus.Cluster, "error", err)
 			continue
 		}
-		endpoint := generateAzureTrafficManagerEndpoint(backend, internalServiceExport, clusterStatus.Cluster)
+		endpoint := generateAzureTrafficManagerEndpoint(backend, export, clusterStatus.Cluster)
 		desiredEndpoints[*endpoint.Name] = desiredEndpoint{
 			Endpoint: endpoint,
 			FromCluster: fleetnetv1beta1.FromCluster{
@@ -927,12 +943,15 @@ func shouldHandleServiceImportUpateEvent(old, new *fleetnetv1alpha1.ServiceImpor
 }
 
 func shouldHandleInternalServiceExportUpdateEvent(old, new *fleetnetv1alpha1.InternalServiceExport) bool {
+	oldConflictCondition := meta.FindStatusCondition(old.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+	newConflictCondition := meta.FindStatusCondition(new.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
 	// Most of the referenced service fields are immutable, so we only check the fields that can be changed.
 	return old.Spec.Type != new.Spec.Type ||
 		old.Spec.IsDNSLabelConfigured != new.Spec.IsDNSLabelConfigured ||
 		old.Spec.IsInternalLoadBalancer != new.Spec.IsInternalLoadBalancer ||
 		!equality.Semantic.DeepEqual(old.Spec.PublicIPResourceID, new.Spec.PublicIPResourceID) ||
-		!equality.Semantic.DeepEqual(old.Spec.Weight, new.Spec.Weight)
+		!equality.Semantic.DeepEqual(old.Spec.Weight, new.Spec.Weight) ||
+		!condition.EqualConditionIgnoreReason(oldConflictCondition, newConflictCondition)
 }
 
 func (r *Reconciler) handleTrafficManagerProfileEvent(ctx context.Context, object client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {

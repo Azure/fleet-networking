@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
+	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
 
@@ -469,79 +470,142 @@ func TestScanForEndpointSliceImports(t *testing.T) {
 	}
 }
 
+func ownershipTestExport(ns, uid, addr string) *fleetnetv1alpha1.EndpointSliceExport {
+	endpointSliceExport := ipv4EndpointSliceExport()
+	endpointSliceExport.Namespace = ns
+	endpointSliceExport.UID = types.UID(uid)
+	endpointSliceExport.Spec.Endpoints = []fleetnetv1alpha1.Endpoint{{Addresses: []string{addr}}}
+	return endpointSliceExport
+}
+
+func ownershipTestServiceImport(t *testing.T) *fleetnetv1alpha1.ServiceImport {
+	t.Helper()
+	data, err := json.Marshal(fleetnetv1alpha1.ServiceInUseBy{
+		MemberClusters: map[fleetnetv1alpha1.ClusterNamespace]fleetnetv1alpha1.ClusterID{
+			hubNSForMemberB: clusterIDForMemberB,
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal ServiceInUseBy: %v", err)
+	}
+	return &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:   memberUserNS,
+			Name:        svcName,
+			Annotations: map[string]string{objectmeta.ServiceImportAnnotationServiceInUseBy: string(data)},
+		},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: clusterIDForMemberC}},
+			Ports: []fleetnetv1alpha1.ServicePort{{
+				Name:     "http",
+				Protocol: corev1.ProtocolTCP,
+				Port:     httpPort,
+			}},
+		},
+	}
+}
+
+func ownershipTestInternalServiceExport(endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) *fleetnetv1alpha1.InternalServiceExport {
+	return &fleetnetv1alpha1.InternalServiceExport{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:  endpointSliceExport.Namespace,
+			Name:       "work-app",
+			Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+			Generation: 1,
+		},
+		Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+			Ports: []fleetnetv1alpha1.ServicePort{{
+				Name:     "http",
+				Protocol: corev1.ProtocolTCP,
+				Port:     httpPort,
+			}},
+			ServiceReference: fleetnetv1alpha1.ExportedObjectReference{
+				Namespace:      memberUserNS,
+				Name:           svcName,
+				NamespacedName: memberUserNS + "/" + svcName,
+			},
+		},
+		Status: fleetnetv1alpha1.InternalServiceExportStatus{
+			Conditions: []metav1.Condition{{
+				Type:               string(fleetnetv1beta1.ServiceExportConflict),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: 1,
+			}},
+		},
+	}
+}
+
+func newOwnershipTestReconciler(t *testing.T, serviceImport *fleetnetv1alpha1.ServiceImport, excludedExportNamespaces map[string]bool, objs ...client.Object) (*Reconciler, client.Client) {
+	t.Helper()
+	allObjects := append([]client.Object{}, objs...)
+	for _, obj := range objs {
+		endpointSliceExport, ok := obj.(*fleetnetv1alpha1.EndpointSliceExport)
+		if !ok || excludedExportNamespaces[endpointSliceExport.Namespace] ||
+			endpointSliceExport.Spec.OwnerServiceReference.Namespace != memberUserNS ||
+			endpointSliceExport.Spec.OwnerServiceReference.Name != svcName {
+			continue
+		}
+		allObjects = append(allObjects, ownershipTestInternalServiceExport(endpointSliceExport))
+	}
+	allObjects = append(allObjects, serviceImport)
+	fakeHubClient := fake.NewClientBuilder().
+		WithScheme(scheme.Scheme).
+		WithStatusSubresource(&fleetnetv1alpha1.ServiceImport{}).
+		WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, "metadata.name", func(o client.Object) []string {
+			return []string{o.GetName()}
+		}).
+		WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, endpointSliceExportOwnerSvcNamespacedNameFieldKey, endpointSliceExportIndexerFunc).
+		WithIndex(&fleetnetv1alpha1.EndpointSliceImport{}, endpointSliceImportNameFieldKey, endpointSliceImportIndexerFunc).
+		WithObjects(allObjects...).
+		Build()
+	return &Reconciler{HubClient: fakeHubClient, hubAPIReader: fakeHubClient}, fakeHubClient
+}
+
+func reconcileOwnershipTestExport(t *testing.T, r *Reconciler, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) ctrl.Result {
+	t.Helper()
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: endpointSliceExport.Namespace, Name: endpointSliceExport.Name}})
+	if err != nil {
+		t.Fatalf("Reconcile(%s/%s), got %v, want no error", endpointSliceExport.Namespace, endpointSliceExport.Name, err)
+	}
+	return res
+}
+
+func getOwnershipTestImport(t *testing.T, c client.Client, key types.NamespacedName) *fleetnetv1alpha1.EndpointSliceImport {
+	t.Helper()
+	endpointSliceImport := &fleetnetv1alpha1.EndpointSliceImport{}
+	if err := c.Get(context.Background(), key, endpointSliceImport); err != nil {
+		t.Fatalf("EndpointSliceImport Get(%v), got %v, want no error", key, err)
+	}
+	return endpointSliceImport
+}
+
+func wantEndpointSliceImportSource(t *testing.T, endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) {
+	t.Helper()
+	if got := matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport); got != sourceExact {
+		t.Fatalf("EndpointSliceImport source annotations %v, want source %s/%s (%s)",
+			endpointSliceImport.Annotations, endpointSliceExport.Namespace, endpointSliceExport.Name, endpointSliceExport.UID)
+	}
+	if !cmp.Equal(endpointSliceImport.Spec, endpointSliceExport.Spec) {
+		t.Fatalf("EndpointSliceImport spec mismatch (-got, +want)\n%s", cmp.Diff(endpointSliceImport.Spec, endpointSliceExport.Spec))
+	}
+}
+
 // TestReconcileEndpointSliceImportOwnership tests that the Reconciler only updates and withdraws
 // EndpointSliceImports distributed from the reconciled EndpointSliceExport.
 func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
-	ctx := context.Background()
-
-	// Member C exports the EndpointSlice; member B imports the Service.
-	exportFrom := func(ns, uid, addr string) *fleetnetv1alpha1.EndpointSliceExport {
-		endpointSliceExport := ipv4EndpointSliceExport()
-		endpointSliceExport.Namespace = ns
-		endpointSliceExport.UID = types.UID(uid)
-		endpointSliceExport.Spec.Endpoints = []fleetnetv1alpha1.Endpoint{{Addresses: []string{addr}}}
-		return endpointSliceExport
-	}
-	svcImport := func() *fleetnetv1alpha1.ServiceImport {
-		data, err := json.Marshal(fleetnetv1alpha1.ServiceInUseBy{
-			MemberClusters: map[fleetnetv1alpha1.ClusterNamespace]fleetnetv1alpha1.ClusterID{
-				hubNSForMemberB: clusterIDForMemberB,
-			},
-		})
-		if err != nil {
-			t.Fatalf("failed to marshal ServiceInUseBy: %v", err)
-		}
-		return &fleetnetv1alpha1.ServiceImport{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace:   memberUserNS,
-				Name:        svcName,
-				Annotations: map[string]string{objectmeta.ServiceImportAnnotationServiceInUseBy: string(data)},
-			},
-			Status: fleetnetv1alpha1.ServiceImportStatus{
-				Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: clusterIDForMemberC}},
-			},
-		}
-	}
 	importBKey := types.NamespacedName{Namespace: hubNSForMemberB, Name: endpointSliceExportName}
-
-	newReconciler := func(objs ...client.Object) (*Reconciler, client.Client) {
-		fakeHubClient := fake.NewClientBuilder().
-			WithScheme(scheme.Scheme).
-			WithStatusSubresource(&fleetnetv1alpha1.ServiceImport{}).
-			WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, "metadata.name", func(o client.Object) []string {
-				return []string{o.GetName()}
-			}).
-			WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, endpointSliceExportOwnerSvcNamespacedNameFieldKey, endpointSliceExportIndexerFunc).
-			WithIndex(&fleetnetv1alpha1.EndpointSliceImport{}, endpointSliceImportNameFieldKey, endpointSliceImportIndexerFunc).
-			WithObjects(append(objs, svcImport())...).
-			Build()
-		return &Reconciler{HubClient: fakeHubClient, hubAPIReader: fakeHubClient}, fakeHubClient
-	}
-	reconcile := func(t *testing.T, r *Reconciler, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) ctrl.Result {
-		t.Helper()
-		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: endpointSliceExport.Namespace, Name: endpointSliceExport.Name}})
-		if err != nil {
-			t.Fatalf("Reconcile(%s/%s), got %v, want no error", endpointSliceExport.Namespace, endpointSliceExport.Name, err)
-		}
-		return res
-	}
+	exportFrom := ownershipTestExport
+	svcImport := func() *fleetnetv1alpha1.ServiceImport { return ownershipTestServiceImport(t) }
+	reconcile := reconcileOwnershipTestExport
 	getImportB := func(t *testing.T, c client.Client) *fleetnetv1alpha1.EndpointSliceImport {
-		t.Helper()
-		endpointSliceImport := &fleetnetv1alpha1.EndpointSliceImport{}
-		if err := c.Get(ctx, importBKey, endpointSliceImport); err != nil {
-			t.Fatalf("EndpointSliceImport Get(%v), got %v, want no error", importBKey, err)
-		}
-		return endpointSliceImport
+		return getOwnershipTestImport(t, c, importBKey)
 	}
-	wantSource := func(t *testing.T, endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) {
-		t.Helper()
-		if got := matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport); got != sourceExact {
-			t.Fatalf("EndpointSliceImport source annotations %v, want source %s/%s (%s)",
-				endpointSliceImport.Annotations, endpointSliceExport.Namespace, endpointSliceExport.Name, endpointSliceExport.UID)
-		}
-		if !cmp.Equal(endpointSliceImport.Spec, endpointSliceExport.Spec) {
-			t.Fatalf("EndpointSliceImport spec mismatch (-got, +want)\n%s", cmp.Diff(endpointSliceImport.Spec, endpointSliceExport.Spec))
-		}
+	wantSource := wantEndpointSliceImportSource
+	newReconciler := func(objs ...client.Object) (*Reconciler, client.Client) {
+		return newOwnershipTestReconciler(t, ownershipTestServiceImport(t), nil, objs...)
+	}
+	newReconcilerFor := func(serviceImport *fleetnetv1alpha1.ServiceImport, excludedExportNamespaces map[string]bool, objs ...client.Object) (*Reconciler, client.Client) {
+		return newOwnershipTestReconciler(t, serviceImport, excludedExportNamespaces, objs...)
 	}
 
 	t.Run("unaccepted export cannot claim an absent import before the accepted exporter", func(t *testing.T) {
@@ -598,6 +662,26 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 		if diff := cmp.Diff(before, getImportB(t, c)); diff != "" {
 			t.Fatalf("unaccepted export adopted import (-before, +after):\n%s", diff)
 		}
+	})
+
+	t.Run("stale ServiceImport membership cannot authorize an import; normal reconciliation adopts once the exporter is active", func(t *testing.T) {
+		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
+		existing := legacyEndpointSliceImport(hubNSForMemberB, exportAtk.Spec)
+		staleServiceImport := svcImport()
+		staleServiceImport.Status.Clusters = []fleetnetv1alpha1.ClusterStatus{{Cluster: "atk"}}
+		r, c := newReconcilerFor(staleServiceImport, map[string]bool{hubNSForMemberAtk: true}, exportAtk, existing)
+		before := getImportB(t, c)
+
+		reconcile(t, r, exportAtk)
+		if diff := cmp.Diff(before, getImportB(t, c)); diff != "" {
+			t.Fatalf("stale membership adopted legacy import (-before, +after):\n%s", diff)
+		}
+
+		if err := c.Create(ctx, ownershipTestInternalServiceExport(exportAtk)); err != nil {
+			t.Fatalf("InternalServiceExport Create(), got %v, want no error", err)
+		}
+		reconcile(t, r, exportAtk)
+		wantSource(t, getImportB(t, c), exportAtk)
 	})
 
 	t.Run("colliding export cannot overwrite or withdraw another export's import; owner can update and withdraw", func(t *testing.T) {

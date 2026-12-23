@@ -7,6 +7,7 @@ package trafficmanagerbackend
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/trafficmanager/armtrafficmanager"
@@ -14,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,7 +24,120 @@ import (
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
+	"go.goms.io/fleet-networking/pkg/common/objectmeta"
 )
+
+func eligibleTrafficManagerExportForTest(name string) *fleetnetv1alpha1.InternalServiceExport {
+	return &fleetnetv1alpha1.InternalServiceExport{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       name,
+			Namespace:  "fleet-member-member-1",
+			Generation: 1,
+			Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+		},
+		Spec: fleetnetv1alpha1.InternalServiceExportSpec{
+			Ports: []fleetnetv1alpha1.ServicePort{{Name: "http", Protocol: "TCP", Port: 80}},
+			ServiceReference: fleetnetv1alpha1.ExportedObjectReference{
+				Namespace:      "work",
+				Name:           "service",
+				NamespacedName: "work/service",
+			},
+			Type:                 corev1.ServiceTypeLoadBalancer,
+			PublicIPResourceID:   ptr.To("/subscriptions/test/resourceGroups/test/providers/Microsoft.Network/publicIPAddresses/test"),
+			IsDNSLabelConfigured: true,
+			Weight:               ptr.To(int64(10)),
+		},
+		Status: fleetnetv1alpha1.InternalServiceExportStatus{
+			Conditions: []metav1.Condition{{
+				Type:               string(fleetnetv1beta1.ServiceExportConflict),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: 1,
+			}},
+		},
+	}
+}
+
+func TestValidateAndProcessServiceImportForBackendReportsAmbiguousExports(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetnetv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add alpha API scheme: %v", err)
+	}
+	if err := fleetnetv1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add beta API scheme: %v", err)
+	}
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "service"},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    []fleetnetv1alpha1.ServicePort{{Name: "http", Protocol: "TCP", Port: 80}},
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-1"}},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportIndexerFunc).
+		WithObjects(serviceImport, eligibleTrafficManagerExportForTest("export-a"), eligibleTrafficManagerExportForTest("export-b")).
+		Build()
+	backend := &fleetnetv1beta1.TrafficManagerBackend{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "backend", UID: types.UID("backend-uid")},
+		Spec: fleetnetv1beta1.TrafficManagerBackendSpec{
+			Backend: fleetnetv1beta1.TrafficManagerBackendRef{Name: "service"},
+			Weight:  ptr.To(int64(100)),
+		},
+	}
+
+	desired, invalid, err := (&Reconciler{Client: fakeClient}).validateAndProcessServiceImportForBackend(context.Background(), backend, serviceImport)
+	if err != nil {
+		t.Fatalf("validateAndProcessServiceImportForBackend() error = %v", err)
+	}
+	if len(desired) != 0 {
+		t.Fatalf("desired endpoints = %v, want none for an ambiguous cluster", desired)
+	}
+	if err := invalid["member-1"]; err == nil || !strings.Contains(err.Error(), "multiple eligible internalServiceExports") {
+		t.Fatalf("invalid service error = %v, want an ambiguity error", err)
+	}
+}
+
+func TestValidateAndProcessServiceImportForBackendFiltersIneligibleExports(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetnetv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add alpha API scheme: %v", err)
+	}
+	if err := fleetnetv1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add beta API scheme: %v", err)
+	}
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "service"},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    []fleetnetv1alpha1.ServicePort{{Name: "http", Protocol: "TCP", Port: 80}},
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-1"}},
+		},
+	}
+	valid := eligibleTrafficManagerExportForTest("valid")
+	unprocessed := eligibleTrafficManagerExportForTest("unprocessed")
+	unprocessed.Status.Conditions = nil
+	mismatchedPorts := eligibleTrafficManagerExportForTest("mismatched-ports")
+	mismatchedPorts.Spec.Ports[0].Port = 8080
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportIndexerFunc).
+		WithObjects(serviceImport, valid, unprocessed, mismatchedPorts).
+		Build()
+	backend := &fleetnetv1beta1.TrafficManagerBackend{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "backend", UID: types.UID("backend-uid")},
+		Spec: fleetnetv1beta1.TrafficManagerBackendSpec{
+			Backend: fleetnetv1beta1.TrafficManagerBackendRef{Name: "service"},
+			Weight:  ptr.To(int64(100)),
+		},
+	}
+
+	desired, invalid, err := (&Reconciler{Client: fakeClient}).validateAndProcessServiceImportForBackend(context.Background(), backend, serviceImport)
+	if err != nil {
+		t.Fatalf("validateAndProcessServiceImportForBackend() error = %v", err)
+	}
+	if len(desired) != 1 || len(invalid) != 0 {
+		t.Fatalf("desired endpoints = %v, invalid services = %v, want one endpoint and no invalid services", desired, invalid)
+	}
+}
 
 func TestInternalServiceExportIndexerFunc(t *testing.T) {
 	tests := []struct {
@@ -695,6 +810,30 @@ func TestShouldHandleInternalServiceExportUpdateEvent(t *testing.T) {
 				},
 			},
 			want: false,
+		},
+		{
+			name: "processed conflict condition generation changed",
+			old: &fleetnetv1alpha1.InternalServiceExport{
+				Status: fleetnetv1alpha1.InternalServiceExportStatus{
+					Conditions: []metav1.Condition{{
+						Type:               string(fleetnetv1beta1.ServiceExportConflict),
+						Status:             metav1.ConditionFalse,
+						ObservedGeneration: 1,
+						Reason:             "NoConflictFound",
+					}},
+				},
+			},
+			new: &fleetnetv1alpha1.InternalServiceExport{
+				Status: fleetnetv1alpha1.InternalServiceExportStatus{
+					Conditions: []metav1.Condition{{
+						Type:               string(fleetnetv1beta1.ServiceExportConflict),
+						Status:             metav1.ConditionFalse,
+						ObservedGeneration: 2,
+						Reason:             "NoConflictFound",
+					}},
+				},
+			},
+			want: true,
 		},
 		{
 			name: "service type changed",
