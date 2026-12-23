@@ -199,10 +199,12 @@ requests without the token, including requests created before this feature. Pend
 requests without the token still require manual approval. Disabling discovery
 stops new approvals; it does not revoke existing connections.
 
-The token is not exposed through AFD's public hostnames. It can be computed by
-anyone who can read the member Service UID, such as member cluster readers or hub
-readers of InternalServiceExports. Enable approval only where those principals
-are trusted to grant private access to the PLS.
+The token is a reusable approval capability, not proof of AFD ownership. It is not
+exposed through public hostnames, but Azure readers can obtain it from AFD origin
+`requestMessage` fields or Pending PLS connection descriptions. It can also be
+computed by anyone who can read the member Service UID, including member cluster
+readers and hub readers of InternalServiceExports. Enable approval only where all
+of these principals are trusted to grant private access to the PLS.
 
 In addition to the discovery permissions above, grant the member identity these
 operations on each PLS it should approve:
