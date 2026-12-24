@@ -434,6 +434,58 @@ func TestHandleDeleteKeepsAcceptedPeerWithPendingGeneration(t *testing.T) {
 	}
 }
 
+func TestHandleDeleteConfirmsStaleAcceptedPeerWithLiveRead(t *testing.T) {
+	ctx := context.Background()
+	export := internalServiceExportForTest()
+	export.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+	now := metav1.Now()
+	export.DeletionTimestamp = &now
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    export.Spec.Ports,
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: testClusterID}, {Cluster: "member-2"}},
+			Type:     fleetnetv1alpha1.ClusterSetIP,
+		},
+	}
+	peer := func(withCondition bool) *fleetnetv1alpha1.InternalServiceExport {
+		peer := internalServiceExportForTest()
+		peer.Namespace = "fleet-member-member-2"
+		peer.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+		if withCondition {
+			peer.Status.Conditions = []metav1.Condition{
+				unconflictedServiceExportConflictCondition(testNamespace, testServiceName, peer.Generation),
+			}
+		}
+		return peer
+	}
+	newClient := func(objs ...client.Object) client.Client {
+		return fake.NewClientBuilder().
+			WithScheme(internalServiceExportScheme(t)).
+			WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
+			WithObjects(objs...).
+			WithStatusSubresource(export, serviceImport).
+			Build()
+	}
+	// The cache still holds the peer without its condition, while the API server has it as eligible.
+	cachedClient := newClient(export, serviceImport, peer(false))
+	r := internalServiceExportReconciler(cachedClient)
+	r.APIReader = newClient(peer(true))
+
+	if _, err := r.handleDelete(ctx, export); err != nil {
+		t.Fatalf("handleDelete() error = %v", err)
+	}
+
+	got := &fleetnetv1alpha1.ServiceImport{}
+	if err := cachedClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testServiceName}, got); err != nil {
+		t.Fatalf("get ServiceImport: %v", err)
+	}
+	want := []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-2"}}
+	if diff := cmp.Diff(want, got.Status.Clusters); diff != "" {
+		t.Fatalf("ServiceImport clusters mismatch (-want, +got):\n%s", diff)
+	}
+}
+
 func TestHandleDelete_EmptyServiceImportSpec(t *testing.T) {
 	serviceImport := &fleetnetv1alpha1.ServiceImport{
 		ObjectMeta: metav1.ObjectMeta{

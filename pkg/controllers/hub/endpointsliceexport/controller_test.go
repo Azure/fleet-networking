@@ -637,6 +637,21 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 		}
 	})
 
+	t.Run("confirmed ineligible export withdraws only its own imports", func(t *testing.T) {
+		exportC := exportFrom(hubNSForMemberC, "uid-c", ipAddr)
+		owned := ownedEndpointSliceImport(hubNSForMemberB, exportC)
+		legacy := legacyEndpointSliceImport(hubNSForMemberA, exportC.Spec)
+		ineligible := svcImport()
+		ineligible.Status.Clusters = []fleetnetv1alpha1.ClusterStatus{{Cluster: clusterIDForMemberA}}
+		r, c := newReconcilerFor(ineligible, map[string]bool{hubNSForMemberC: true}, exportC, owned, legacy)
+
+		reconcile(t, r, exportC)
+		if err := c.Get(ctx, importBKey, &fleetnetv1alpha1.EndpointSliceImport{}); !errors.IsNotFound(err) {
+			t.Fatalf("EndpointSliceImport Get(B), got %v, want NotFound", err)
+		}
+		getOwnershipTestImport(t, c, types.NamespacedName{Namespace: hubNSForMemberA, Name: endpointSliceExportName})
+	})
+
 	t.Run("export can distribute after its cluster is accepted", func(t *testing.T) {
 		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
 		r, c := newReconciler(exportAtk)

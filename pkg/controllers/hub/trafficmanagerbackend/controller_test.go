@@ -1030,3 +1030,47 @@ func TestShouldHandleInternalServiceExportUpdateEvent(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateAndProcessServiceImportForBackendDoesNotBlockOnIneligibleCluster(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetnetv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add alpha API scheme: %v", err)
+	}
+	if err := fleetnetv1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add beta API scheme: %v", err)
+	}
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "service"},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    []fleetnetv1alpha1.ServicePort{{Name: "http", Protocol: "TCP", Port: 80}},
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-1"}, {Cluster: "member-2"}},
+		},
+	}
+	healthy := eligibleTrafficManagerExportForTest("healthy")
+	conflicted := eligibleTrafficManagerExportForTest("conflicted")
+	conflicted.Namespace = "fleet-member-member-2"
+	conflicted.Status.Conditions[0].Status = metav1.ConditionTrue
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportIndexerFunc).
+		WithObjects(serviceImport, healthy, conflicted).
+		Build()
+	backend := &fleetnetv1beta1.TrafficManagerBackend{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "work", Name: "backend", UID: types.UID("backend-uid")},
+		Spec: fleetnetv1beta1.TrafficManagerBackendSpec{
+			Backend: fleetnetv1beta1.TrafficManagerBackendRef{Name: "service"},
+			Weight:  ptr.To(int64(100)),
+		},
+	}
+
+	desired, invalid, err := (&Reconciler{Client: fakeClient}).validateAndProcessServiceImportForBackend(context.Background(), backend, serviceImport)
+	if err != nil {
+		t.Fatalf("validateAndProcessServiceImportForBackend() error = %v", err)
+	}
+	if len(desired) != 1 {
+		t.Fatalf("desired endpoints = %v, want the healthy cluster's endpoint", desired)
+	}
+	if err := invalid["member-2"]; err == nil || !strings.Contains(err.Error(), "in conflict") {
+		t.Fatalf("invalid service error = %v, want a conflict error for member-2", err)
+	}
+}

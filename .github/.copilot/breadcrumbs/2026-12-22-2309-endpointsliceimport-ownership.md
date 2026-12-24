@@ -179,3 +179,19 @@ The user delegated an iterative loop: fix the new Copilot review comments, reque
 4. [x] Wait for the backend to report Pending before marking an export processed in metrics-ordering integration specs.
 
 Validation passed: envtest-backed `endpointsliceexport`, `internalserviceexport`, and `trafficmanagerbackend` suites; `go vet ./pkg/controllers/hub/...`; `make lint` with `GOTOOLCHAIN=auto`; `git diff --check`.
+
+## PR #482 review loop (round 2)
+
+- [x] ESE: once the source is confirmed ineligible (cluster dropped from ServiceImport and no active
+  InternalServiceExport), withdraw existing imports recorded as distributed from this export (exact or stale UID)
+  with delete preconditions; legacy/other-source imports are untouched. Test: "confirmed ineligible export
+  withdraws only its own imports".
+- [x] TM: deleting, port-mismatched or conflicted exports mark their cluster invalid instead of blocking the whole
+  backend, so healthy peers keep reconciling and the ineligible cluster's endpoint is removed. Exports still awaiting
+  processing (no finalizer / condition for an older generation / missing) keep the pre-existing Unknown short-circuit.
+  Test: `TestValidateAndProcessServiceImportForBackendDoesNotBlockOnIneligibleCluster`.
+- [x] ISE: `handleUpdate` writes `Conflict=False` before publishing membership; rebuild confirms accepted peers that
+  look ineligible in the cache with a live `APIReader` read (wired from `mgr.GetAPIReader()`). Peers outside member
+  namespaces are skipped. Test: `TestHandleDeleteConfirmsStaleAcceptedPeerWithLiveRead`.
+- [x] Validation: envtest suites for endpointsliceexport, internalserviceexport, trafficmanagerbackend; go vet;
+  make lint; git diff --check.

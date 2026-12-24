@@ -38,6 +38,9 @@ type Reconciler struct {
 	// RetryInternal is the wait time for the controller to requeue the request and to wait for the
 	// ServiceImport controller to resolve the service Spec.
 	RetryInternal time.Duration
+	// APIReader reads accepted peers directly from the API server before removing them based on cached state;
+	// when nil, the cached client is used.
+	APIReader client.Reader
 }
 
 //+kubebuilder:rbac:groups=networking.fleet.azure.com,resources=internalserviceexports,verbs=get;list;watch;create;update;patch;delete
@@ -139,43 +142,31 @@ func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceIm
 		acceptedClusters[cluster.Cluster] = struct{}{}
 	}
 	eligibleClusters := make(map[string]struct{}, len(exports.Items)+1)
-	addExport := func(export *fleetnetv1alpha1.InternalServiceExport, current bool) error {
-		if export.DeletionTimestamp != nil ||
-			(!current && !controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer)) ||
-			export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
-			export.Spec.ServiceReference.Name != serviceImport.Name ||
-			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
-			return nil
-		}
-		clusterID, err := hubconfig.MemberClusterIDFromNamespace(export.Namespace)
-		if err != nil {
-			return err
-		}
-		if !current {
-			// A new member needs a conflict condition for its current generation; an already accepted member whose
-			// ports still match keeps its membership while a newer generation is pending.
-			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
-			if conflictCondition == nil || conflictCondition.Status != metav1.ConditionFalse {
-				return nil
-			}
-			if _, accepted := acceptedClusters[clusterID]; !accepted && conflictCondition.ObservedGeneration < export.Generation {
-				return nil
-			}
-		}
-		eligibleClusters[clusterID] = struct{}{}
-		return nil
-	}
 	for i := range exports.Items {
 		export := &exports.Items[i]
 		if export.Namespace == currentExport.Namespace && export.Name == currentExport.Name {
 			continue
 		}
-		if err := addExport(export, false); err != nil {
+		clusterID, err := hubconfig.MemberClusterIDFromNamespace(export.Namespace)
+		if err != nil {
+			klog.V(2).InfoS("Ignoring InternalServiceExport outside member cluster namespaces", "internalServiceExport", klog.KObj(export))
+			continue
+		}
+		_, accepted := acceptedClusters[clusterID]
+		eligible, err := r.isEligiblePeer(ctx, serviceImport, export, accepted)
+		if err != nil {
 			return err
 		}
+		if eligible {
+			eligibleClusters[clusterID] = struct{}{}
+		}
 	}
-	if err := addExport(currentExport, true); err != nil {
-		return err
+	if isEligibleExport(serviceImport, currentExport, true, true) {
+		clusterID, err := hubconfig.MemberClusterIDFromNamespace(currentExport.Namespace)
+		if err != nil {
+			return err
+		}
+		eligibleClusters[clusterID] = struct{}{}
 	}
 
 	clusterIDs := make([]fleetnetv1alpha1.ClusterStatus, 0, len(eligibleClusters))
@@ -208,6 +199,47 @@ func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceIm
 		serviceImport.Status.Clusters = clusterIDs
 	}
 	return nil
+}
+
+// isEligiblePeer reports whether a peer export is eligible for ServiceImport membership; an accepted peer that looks
+// ineligible in the cache is confirmed with a live read, so that a stale cache cannot drop it.
+func (r *Reconciler) isEligiblePeer(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, export *fleetnetv1alpha1.InternalServiceExport, accepted bool) (bool, error) {
+	if eligible := isEligibleExport(serviceImport, export, accepted, false); eligible || !accepted {
+		return eligible, nil
+	}
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	live := &fleetnetv1alpha1.InternalServiceExport{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(export), live); err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return isEligibleExport(serviceImport, live, accepted, false), nil
+}
+
+// isEligibleExport reports whether an export is eligible for ServiceImport membership. The export being reconciled
+// is eligible once its service and ports match; a new peer also needs a conflict condition for its current
+// generation, while an already accepted peer keeps its membership while a newer generation is pending.
+func isEligibleExport(serviceImport *fleetnetv1alpha1.ServiceImport, export *fleetnetv1alpha1.InternalServiceExport, accepted, current bool) bool {
+	if export.DeletionTimestamp != nil ||
+		(!current && !controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer)) ||
+		export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
+		export.Spec.ServiceReference.Name != serviceImport.Name ||
+		!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
+		return false
+	}
+	if current {
+		return true
+	}
+	conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+	if conflictCondition == nil || conflictCondition.Status != metav1.ConditionFalse {
+		return false
+	}
+	return accepted || conflictCondition.ObservedGeneration >= export.Generation
 }
 
 func (r *Reconciler) updateServiceImportStatus(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, oldStatus *fleetnetv1alpha1.ServiceImportStatus) error {
@@ -307,14 +339,15 @@ func (r *Reconciler) handleUpdate(ctx context.Context, internalServiceExport *fl
 		return ctrl.Result{}, r.updateInternalServiceExportStatus(ctx, internalServiceExport, true)
 	}
 
+	// Publish the export's own condition before its membership, so that concurrent rebuilds triggered by peers
+	// observe it as eligible and do not drop it.
+	if err := r.updateInternalServiceExportStatus(ctx, internalServiceExport, false); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.rebuildServiceImportClusters(ctx, serviceImport, internalServiceExport); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.updateServiceImportStatus(ctx, serviceImport, oldStatus); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, r.updateInternalServiceExportStatus(ctx, internalServiceExport, false)
+	return ctrl.Result{}, r.updateServiceImportStatus(ctx, serviceImport, oldStatus)
 }
 
 // SetupWithManager sets up the controller with the Manager.

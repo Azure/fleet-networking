@@ -547,16 +547,12 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 		return nil, nil, listErr
 	}
 	internalServiceExportMap := make(map[string][]*fleetnetv1alpha1.InternalServiceExport, len(internalServiceExportList.Items))
+	// ineligibleClusters records clusters whose exports are confirmed ineligible (deleting, port-mismatched or
+	// conflicted); unlike exports still awaiting processing, they do not block reconciling the other clusters.
+	ineligibleClusters := make(map[string]error)
 	for i, export := range internalServiceExportList.Items {
-		if export.DeletionTimestamp != nil ||
-			!controllerutil.ContainsFinalizer(&internalServiceExportList.Items[i], objectmeta.InternalServiceExportFinalizer) ||
-			export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
-			export.Spec.ServiceReference.Name != serviceImport.Name ||
-			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
-			continue
-		}
-		conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
-		if !condition.IsConditionStatusFalse(conflictCondition, export.Generation) {
+		if export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
+			export.Spec.ServiceReference.Name != serviceImport.Name {
 			continue
 		}
 		clusterID, err := clusterIDForInternalServiceExport(&internalServiceExportList.Items[i])
@@ -565,6 +561,21 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 				"internalServiceExport", klog.KObj(&internalServiceExportList.Items[i]),
 				"clusterID", export.Spec.ServiceReference.ClusterID)
 			continue
+		}
+		conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+		switch {
+		case export.DeletionTimestamp != nil:
+			ineligibleClusters[clusterID] = fmt.Errorf("the exported service from cluster %q is being deleted", clusterID)
+			continue
+		case !equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports):
+			ineligibleClusters[clusterID] = fmt.Errorf("the exported service from cluster %q has ports that do not match the serviceImport", clusterID)
+			continue
+		case condition.IsConditionStatusTrue(conflictCondition, export.Generation):
+			ineligibleClusters[clusterID] = fmt.Errorf("the exported service from cluster %q is in conflict", clusterID)
+			continue
+		case !controllerutil.ContainsFinalizer(&internalServiceExportList.Items[i], objectmeta.InternalServiceExportFinalizer),
+			!condition.IsConditionStatusFalse(conflictCondition, export.Generation):
+			continue // still awaiting processing
 		}
 		if export.Spec.ServiceReference.ClusterID != clusterID {
 			klog.ErrorS(fmt.Errorf("cluster ID does not match member namespace"),
@@ -581,6 +592,10 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 	var totalWeight int64
 	for _, clusterStatus := range serviceImport.Status.Clusters {
 		internalServiceExport := internalServiceExportMap[clusterStatus.Cluster]
+		if ineligibleErr, ok := ineligibleClusters[clusterStatus.Cluster]; len(internalServiceExport) == 0 && ok {
+			invalidServices[clusterStatus.Cluster] = ineligibleErr
+			continue
+		}
 		if len(internalServiceExport) == 0 {
 			getErr := fmt.Errorf("failed to find the internalServiceExport for the cluster %q", clusterStatus.Cluster)
 			// Usually controller should update the serviceImport status first before deleting the internalServiceImport.

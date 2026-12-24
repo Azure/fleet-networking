@@ -154,6 +154,7 @@ func main() {
 	if err := (&internalserviceexport.Reconciler{
 		Client:        mgr.GetClient(),
 		RetryInternal: *internalServiceExportRetryInterval,
+		APIReader:     mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "Unable to create InternalServiceExport controller")
 		exitWithErrorFunc()

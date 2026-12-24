@@ -297,7 +297,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// networking evolves, and for future compatibility reasons, the function assumes that a Service might have been
 	// imported to multiple clusters.
 	if len(endpointSlicesImportsToCreateOrUpdate) > 0 {
-		if result, err := r.waitForEligibleSource(ctx, svcImport, endpointSliceExport, hasConflict); result != nil || err != nil {
+		if result, err := r.waitForEligibleSource(ctx, svcImport, endpointSliceExport, endpointSlicesImportsToCreateOrUpdate, hasConflict); result != nil || err != nil {
 			return *result, err
 		}
 	}
@@ -360,8 +360,16 @@ func logConflictedEndpointSliceImports(conflicts []*fleetnetv1alpha1.EndpointSli
 	return hasConflict
 }
 
-// waitForEligibleSource returns a non-nil result when the export is not yet eligible to write EndpointSliceImports.
-func (r *Reconciler) waitForEligibleSource(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport, hasConflict bool) (*ctrl.Result, error) {
+// waitForEligibleSource returns a non-nil result when the export is not eligible to write EndpointSliceImports.
+// Once the export is confirmed ineligible (its cluster is no longer a ServiceImport member and it has no active
+// InternalServiceExport), the EndpointSliceImports previously distributed from it are withdrawn.
+func (r *Reconciler) waitForEligibleSource(
+	ctx context.Context,
+	serviceImport *fleetnetv1alpha1.ServiceImport,
+	endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport,
+	endpointSliceImports []*fleetnetv1alpha1.EndpointSliceImport,
+	hasConflict bool,
+) (*ctrl.Result, error) {
 	sourceAccepted, hasMatchingServiceExport, err := r.endpointSliceExportSourceStatus(ctx, serviceImport, endpointSliceExport)
 	if err != nil {
 		return &ctrl.Result{}, err
@@ -374,7 +382,23 @@ func (r *Reconciler) waitForEligibleSource(ctx context.Context, serviceImport *f
 		"endpointSliceExport", klog.KObj(endpointSliceExport),
 		"sourceAccepted", sourceAccepted,
 		"hasMatchingServiceExport", hasMatchingServiceExport)
-	if sourceAccepted || hasMatchingServiceExport || hasConflict {
+	if sourceAccepted || hasMatchingServiceExport {
+		return &ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
+	}
+	for _, endpointSliceImport := range endpointSliceImports {
+		// Only withdraw existing imports recorded as distributed from this export; legacy imports are left untouched.
+		if endpointSliceImport.ResourceVersion == "" || endpointSliceImport.DeletionTimestamp != nil ||
+			matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) == sourceMismatch {
+			continue
+		}
+		klog.V(2).InfoS("Withdrawing EndpointSliceImport distributed from an ineligible EndpointSliceExport",
+			"endpointSliceImport", klog.KObj(endpointSliceImport),
+			"endpointSliceExport", klog.KObj(endpointSliceExport))
+		if err := r.deleteEndpointSliceImport(ctx, endpointSliceImport); err != nil {
+			return &ctrl.Result{}, err
+		}
+	}
+	if hasConflict {
 		return &ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
 	}
 	return &ctrl.Result{}, nil
