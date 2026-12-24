@@ -676,7 +676,9 @@ var _ = Describe("endpointsliceexport controller", func() {
 
 		AfterEach(func() {
 			// The spec deletes the colliding export itself; also delete it here in case the spec failed earlier.
-			Expect(client.IgnoreNotFound(hubClient.Delete(ctx, collidingEndpointSliceExport))).Should(Succeed())
+			Expect(client.IgnoreNotFound(hubClient.Delete(ctx, &fleetnetv1alpha1.EndpointSliceExport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: collidingEndpointSliceExportKey.Namespace, Name: collidingEndpointSliceExportKey.Name},
+			}))).Should(Succeed())
 			Eventually(func() error {
 				return hubAPIReader.Get(ctx, collidingEndpointSliceExportKey, &fleetnetv1alpha1.EndpointSliceExport{})
 			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
