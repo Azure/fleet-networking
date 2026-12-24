@@ -134,6 +134,10 @@ func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceIm
 		return err
 	}
 
+	acceptedClusters := make(map[string]struct{}, len(serviceImport.Status.Clusters))
+	for _, cluster := range serviceImport.Status.Clusters {
+		acceptedClusters[cluster.Cluster] = struct{}{}
+	}
 	eligibleClusters := make(map[string]struct{}, len(exports.Items)+1)
 	addExport := func(export *fleetnetv1alpha1.InternalServiceExport, current bool) error {
 		if export.DeletionTimestamp != nil ||
@@ -143,16 +147,20 @@ func (r *Reconciler) rebuildServiceImportClusters(ctx context.Context, serviceIm
 			!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
 			return nil
 		}
-		if !current {
-			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
-			if conflictCondition == nil || conflictCondition.Status != metav1.ConditionFalse ||
-				conflictCondition.ObservedGeneration < export.Generation {
-				return nil
-			}
-		}
 		clusterID, err := hubconfig.MemberClusterIDFromNamespace(export.Namespace)
 		if err != nil {
 			return err
+		}
+		if !current {
+			// A new member needs a conflict condition for its current generation; an already accepted member whose
+			// ports still match keeps its membership while a newer generation is pending.
+			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+			if conflictCondition == nil || conflictCondition.Status != metav1.ConditionFalse {
+				return nil
+			}
+			if _, accepted := acceptedClusters[clusterID]; !accepted && conflictCondition.ObservedGeneration < export.Generation {
+				return nil
+			}
 		}
 		eligibleClusters[clusterID] = struct{}{}
 		return nil

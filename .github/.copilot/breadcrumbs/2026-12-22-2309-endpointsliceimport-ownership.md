@@ -168,3 +168,14 @@ Validation passed:
 - `go vet` on the four affected hub packages and repository-configured `make lint`
   with `GOTOOLCHAIN=auto`.
 - `git diff --check`.
+
+## PR #482 review loop (round 1)
+
+The user delegated an iterative loop: fix the new Copilot review comments, request another Copilot review, and repeat until no comments remain, keeping CI green.
+
+1. [x] Keep already accepted, still-matching peers in ServiceImport membership while their conflict condition catches up to a new generation; new members still need a fresh condition.
+2. [x] Skip the InternalServiceExport lookup when no EndpointSliceImport writes are needed; find candidates through the cached service-reference index and verify them with live reads.
+3. [x] Requeue Traffic Manager backends when an export starts deleting, is deleted, or changes finalizer/ports; cover ambiguity recovery without a ServiceImport update.
+4. [x] Wait for the backend to report Pending before marking an export processed in metrics-ordering integration specs.
+
+Validation passed: envtest-backed `endpointsliceexport`, `internalserviceexport`, and `trafficmanagerbackend` suites; `go vet ./pkg/controllers/hub/...`; `make lint` with `GOTOOLCHAIN=auto`; `git diff --check`.

@@ -997,6 +997,30 @@ func TestShouldHandleInternalServiceExportUpdateEvent(t *testing.T) {
 			},
 			want: true,
 		},
+		{
+			name: "export started deleting",
+			old:  &fleetnetv1alpha1.InternalServiceExport{},
+			new: &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: ptr.To(metav1.Now())},
+			},
+			want: true,
+		},
+		{
+			name: "export finalizer added",
+			old:  &fleetnetv1alpha1.InternalServiceExport{},
+			new: &fleetnetv1alpha1.InternalServiceExport{
+				ObjectMeta: metav1.ObjectMeta{Finalizers: []string{objectmeta.InternalServiceExportFinalizer}},
+			},
+			want: true,
+		},
+		{
+			name: "export ports changed",
+			old:  &fleetnetv1alpha1.InternalServiceExport{},
+			new: &fleetnetv1alpha1.InternalServiceExport{
+				Spec: fleetnetv1alpha1.InternalServiceExportSpec{Ports: []fleetnetv1alpha1.ServicePort{{Port: 80}}},
+			},
+			want: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

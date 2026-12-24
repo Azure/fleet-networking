@@ -385,6 +385,55 @@ func TestHandleDeleteRebuildsLegacyClusterMembership(t *testing.T) {
 	}
 }
 
+func TestHandleDeleteKeepsAcceptedPeerWithPendingGeneration(t *testing.T) {
+	ctx := context.Background()
+	export := internalServiceExportForTest()
+	export.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+	now := metav1.Now()
+	export.DeletionTimestamp = &now
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: testNamespace},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Ports:    export.Spec.Ports,
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: testClusterID}, {Cluster: "member-2"}},
+			Type:     fleetnetv1alpha1.ClusterSetIP,
+		},
+	}
+	pendingPeer := func(namespace string) *fleetnetv1alpha1.InternalServiceExport {
+		peer := internalServiceExportForTest()
+		peer.Namespace = namespace
+		peer.Generation = 2
+		peer.Finalizers = []string{objectmeta.InternalServiceExportFinalizer}
+		peer.Status.Conditions = []metav1.Condition{
+			unconflictedServiceExportConflictCondition(testNamespace, testServiceName, 1),
+		}
+		return peer
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(internalServiceExportScheme(t)).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, exportedServiceFieldNamespacedName, internalServiceExportTestIndexerFunc).
+		WithObjects(export, serviceImport, pendingPeer("fleet-member-member-2"), pendingPeer("fleet-member-member-3")).
+		WithStatusSubresource(export, serviceImport).
+		Build()
+
+	if _, err := internalServiceExportReconciler(fakeClient).handleDelete(ctx, export); err != nil {
+		t.Fatalf("handleDelete() error = %v", err)
+	}
+
+	got := &fleetnetv1alpha1.ServiceImport{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: testServiceName}, got); err != nil {
+		t.Fatalf("get ServiceImport: %v", err)
+	}
+	want := fleetnetv1alpha1.ServiceImportStatus{
+		Ports:    export.Spec.Ports,
+		Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member-2"}},
+		Type:     fleetnetv1alpha1.ClusterSetIP,
+	}
+	if diff := cmp.Diff(want, got.Status); diff != "" {
+		t.Fatalf("ServiceImport status mismatch (-want, +got):\n%s", diff)
+	}
+}
+
 func TestHandleDelete_EmptyServiceImportSpec(t *testing.T) {
 	serviceImport := &fleetnetv1alpha1.ServiceImport{
 		ObjectMeta: metav1.ObjectMeta{

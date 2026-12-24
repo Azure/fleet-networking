@@ -39,6 +39,8 @@ const (
 
 	endpointSliceImportNameFieldKey                   = ".metadata.name"
 	endpointSliceExportOwnerSvcNamespacedNameFieldKey = ".spec.ownerServiceReference.namespacedName"
+	// internalServiceExportServiceFieldKey is the InternalServiceExport index registered by the hub ServiceImport controller.
+	internalServiceExportServiceFieldKey = ".spec.serviceReference.namespacedName"
 
 	endpointSliceExportRetryInterval = time.Second * 5
 	// endpointSliceImportConflictRetryInterval is the interval at which an EndpointSliceExport is requeued when
@@ -294,20 +296,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// len(endpointSliceImportsToCreateOrUpdate) is at most 1. However, this behavior is subject to change as fleet
 	// networking evolves, and for future compatibility reasons, the function assumes that a Service might have been
 	// imported to multiple clusters.
-	sourceAccepted, hasMatchingServiceExport, err := r.endpointSliceExportSourceStatus(ctx, svcImport, endpointSliceExport)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !sourceAccepted || !hasMatchingServiceExport {
-		klog.V(2).InfoS("EndpointSliceExport is waiting for matching ServiceImport membership and an active InternalServiceExport",
-			"serviceImport", svcImportRef,
-			"endpointSliceExport", endpointSliceExportRef,
-			"sourceAccepted", sourceAccepted,
-			"hasMatchingServiceExport", hasMatchingServiceExport)
-		if sourceAccepted || hasMatchingServiceExport || hasConflict {
-			return ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
+	if len(endpointSlicesImportsToCreateOrUpdate) > 0 {
+		if result, err := r.waitForEligibleSource(ctx, svcImport, endpointSliceExport, hasConflict); result != nil || err != nil {
+			return *result, err
 		}
-		return ctrl.Result{}, nil
 	}
 	for idx := range endpointSlicesImportsToCreateOrUpdate {
 		key := client.ObjectKeyFromObject(endpointSlicesImportsToCreateOrUpdate[idx])
@@ -368,6 +360,26 @@ func logConflictedEndpointSliceImports(conflicts []*fleetnetv1alpha1.EndpointSli
 	return hasConflict
 }
 
+// waitForEligibleSource returns a non-nil result when the export is not yet eligible to write EndpointSliceImports.
+func (r *Reconciler) waitForEligibleSource(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport, hasConflict bool) (*ctrl.Result, error) {
+	sourceAccepted, hasMatchingServiceExport, err := r.endpointSliceExportSourceStatus(ctx, serviceImport, endpointSliceExport)
+	if err != nil {
+		return &ctrl.Result{}, err
+	}
+	if sourceAccepted && hasMatchingServiceExport {
+		return nil, nil
+	}
+	klog.V(2).InfoS("EndpointSliceExport is waiting for matching ServiceImport membership and an active InternalServiceExport",
+		"serviceImport", klog.KObj(serviceImport),
+		"endpointSliceExport", klog.KObj(endpointSliceExport),
+		"sourceAccepted", sourceAccepted,
+		"hasMatchingServiceExport", hasMatchingServiceExport)
+	if sourceAccepted || hasMatchingServiceExport || hasConflict {
+		return &ctrl.Result{RequeueAfter: endpointSliceImportConflictRetryInterval}, nil
+	}
+	return &ctrl.Result{}, nil
+}
+
 func (r *Reconciler) endpointSliceExportSourceStatus(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) (bool, bool, error) {
 	sourceClusterID, err := hubconfig.MemberClusterIDFromNamespace(endpointSliceExport.Namespace)
 	if err != nil {
@@ -384,26 +396,45 @@ func (r *Reconciler) endpointSliceExportSourceStatus(ctx context.Context, servic
 	return sourceAccepted, hasMatchingServiceExport, err
 }
 
+// hasMatchingInternalServiceExport finds candidates through the cached service-reference index and verifies
+// them with live reads, so that a stale cache cannot authorize distribution.
 func (r *Reconciler) hasMatchingInternalServiceExport(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) (bool, error) {
 	exports := &fleetnetv1alpha1.InternalServiceExportList{}
-	if err := r.hubAPIReader.List(ctx, exports, client.InNamespace(endpointSliceExport.Namespace)); err != nil {
+	serviceKey := types.NamespacedName{Namespace: serviceImport.Namespace, Name: serviceImport.Name}.String()
+	if err := r.HubClient.List(ctx, exports,
+		client.InNamespace(endpointSliceExport.Namespace),
+		client.MatchingFields{internalServiceExportServiceFieldKey: serviceKey}); err != nil {
 		return false, err
 	}
 	for i := range exports.Items {
-		export := &exports.Items[i]
-		if export.DeletionTimestamp == nil &&
-			controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer) &&
-			export.Spec.ServiceReference.Namespace == serviceImport.Namespace &&
-			export.Spec.ServiceReference.Name == serviceImport.Name &&
-			equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
-			conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
-			if conflictCondition != nil && conflictCondition.Status == metav1.ConditionFalse &&
-				conflictCondition.ObservedGeneration >= export.Generation {
-				return true, nil
+		if !isMatchingInternalServiceExport(&exports.Items[i], serviceImport) {
+			continue
+		}
+		export := &fleetnetv1alpha1.InternalServiceExport{}
+		if err := r.hubAPIReader.Get(ctx, client.ObjectKeyFromObject(&exports.Items[i]), export); err != nil {
+			if errors.IsNotFound(err) {
+				continue
 			}
+			return false, err
+		}
+		if isMatchingInternalServiceExport(export, serviceImport) {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func isMatchingInternalServiceExport(export *fleetnetv1alpha1.InternalServiceExport, serviceImport *fleetnetv1alpha1.ServiceImport) bool {
+	if export.DeletionTimestamp != nil ||
+		!controllerutil.ContainsFinalizer(export, objectmeta.InternalServiceExportFinalizer) ||
+		export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
+		export.Spec.ServiceReference.Name != serviceImport.Name ||
+		!equality.Semantic.DeepEqual(export.Spec.Ports, serviceImport.Status.Ports) {
+		return false
+	}
+	conflictCondition := meta.FindStatusCondition(export.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
+	return conflictCondition != nil && conflictCondition.Status == metav1.ConditionFalse &&
+		conflictCondition.ObservedGeneration >= export.Generation
 }
 
 func (r *Reconciler) syncEndpointSliceImport(ctx context.Context, endpointSliceImport *fleetnetv1alpha1.EndpointSliceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {

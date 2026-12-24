@@ -556,6 +556,9 @@ func newOwnershipTestReconciler(t *testing.T, serviceImport *fleetnetv1alpha1.Se
 		}).
 		WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, endpointSliceExportOwnerSvcNamespacedNameFieldKey, endpointSliceExportIndexerFunc).
 		WithIndex(&fleetnetv1alpha1.EndpointSliceImport{}, endpointSliceImportNameFieldKey, endpointSliceImportIndexerFunc).
+		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, internalServiceExportServiceFieldKey, func(o client.Object) []string {
+			return []string{o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName}
+		}).
 		WithObjects(allObjects...).
 		Build()
 	return &Reconciler{HubClient: fakeHubClient, hubAPIReader: fakeHubClient}, fakeHubClient

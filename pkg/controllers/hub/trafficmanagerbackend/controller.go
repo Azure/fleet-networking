@@ -923,6 +923,10 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, dis
 					}
 					r.handleInternalServiceExportEvent(ctx, e.ObjectNew, q)
 				},
+				DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					klog.V(2).InfoS("Received internalServiceExport delete event", "internalServiceExport", klog.KObj(e.Object))
+					r.handleInternalServiceExportEvent(ctx, e.Object, q)
+				},
 				GenericFunc: func(ctx context.Context, e event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 					klog.V(2).InfoS("Received internalServiceExport generic event", "internalServiceExport", klog.KObj(e.Object))
 					r.handleInternalServiceExportEvent(ctx, e.Object, q)
@@ -945,8 +949,12 @@ func shouldHandleServiceImportUpateEvent(old, new *fleetnetv1alpha1.ServiceImpor
 func shouldHandleInternalServiceExportUpdateEvent(old, new *fleetnetv1alpha1.InternalServiceExport) bool {
 	oldConflictCondition := meta.FindStatusCondition(old.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
 	newConflictCondition := meta.FindStatusCondition(new.Status.Conditions, string(fleetnetv1beta1.ServiceExportConflict))
-	// Most of the referenced service fields are immutable, so we only check the fields that can be changed.
-	return old.Spec.Type != new.Spec.Type ||
+	// Most of the referenced service fields are immutable, so we only check the fields that can be changed,
+	// including those that decide whether the export is eligible as an endpoint.
+	return old.DeletionTimestamp.IsZero() != new.DeletionTimestamp.IsZero() ||
+		controllerutil.ContainsFinalizer(old, objectmeta.InternalServiceExportFinalizer) != controllerutil.ContainsFinalizer(new, objectmeta.InternalServiceExportFinalizer) ||
+		!equality.Semantic.DeepEqual(old.Spec.Ports, new.Spec.Ports) ||
+		old.Spec.Type != new.Spec.Type ||
 		old.Spec.IsDNSLabelConfigured != new.Spec.IsDNSLabelConfigured ||
 		old.Spec.IsInternalLoadBalancer != new.Spec.IsInternalLoadBalancer ||
 		!equality.Semantic.DeepEqual(old.Spec.PublicIPResourceID, new.Spec.PublicIPResourceID) ||

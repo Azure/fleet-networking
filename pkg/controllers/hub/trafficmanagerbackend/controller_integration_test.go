@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
@@ -135,6 +136,19 @@ func updateTrafficManagerProfileStatusToTrue(ctx context.Context, profile *fleet
 	}
 	meta.SetStatusCondition(&profile.Status.Conditions, cond)
 	Expect(k8sClient.Status().Update(ctx, profile)).Should(Succeed())
+}
+
+// waitForTrafficManagerBackendPending waits until the backend observes an export's unprocessed generation,
+// so that the transient Pending metric is always emitted before the export is marked processed.
+func waitForTrafficManagerBackendPending(ctx context.Context, key types.NamespacedName) {
+	Eventually(func() bool {
+		backend := &fleetnetv1beta1.TrafficManagerBackend{}
+		if err := k8sClient.Get(ctx, key, backend); err != nil {
+			return false
+		}
+		cond := meta.FindStatusCondition(backend.Status.Conditions, string(fleetnetv1beta1.TrafficManagerBackendConditionAccepted))
+		return cond != nil && cond.Reason == string(fleetnetv1beta1.TrafficManagerBackendReasonPending)
+	}, timeout, interval).Should(BeTrue(), "trafficManagerBackend did not report Pending")
 }
 
 func updateInternalServiceExportProcessedGeneration(ctx context.Context, export *fleetnetv1alpha1.InternalServiceExport) {
@@ -1056,6 +1070,124 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			validateTrafficManagerBackendMetricsEmitted(wantMetrics...)
 		})
 
+		var duplicateExport *fleetnetv1alpha1.InternalServiceExport
+		It("Creating a second eligible internalServiceExport in the same member namespace", func() {
+			duplicateExport = internalServiceExports[3].DeepCopy()
+			duplicateExport.ObjectMeta = metav1.ObjectMeta{
+				Name:       "duplicate-endpoint",
+				Namespace:  internalServiceExports[3].Namespace,
+				Finalizers: []string{objectmeta.InternalServiceExportFinalizer},
+			}
+			duplicateExport.Status = fleetnetv1alpha1.InternalServiceExportStatus{}
+			Expect(k8sClient.Create(ctx, duplicateExport)).Should(Succeed())
+			duplicateExport.Status.Conditions = []metav1.Condition{{
+				Type:               string(fleetnetv1beta1.ServiceExportConflict),
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: duplicateExport.Generation,
+				LastTransitionTime: metav1.Now(),
+				Reason:             "NoConflictFound",
+			}}
+			Expect(k8sClient.Status().Update(ctx, duplicateExport)).Should(Succeed())
+		})
+
+		It("Validating trafficManagerBackend excludes the ambiguous cluster", func() {
+			atmEndpointName := fmt.Sprintf(AzureResourceEndpointNameFormat, backendName+"#", serviceName, memberClusterNames[0])
+			want := fleetnetv1beta1.TrafficManagerBackend{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       backendName,
+					Namespace:  testNamespace,
+					Finalizers: []string{objectmeta.TrafficManagerBackendFinalizer, objectmeta.MetricsFinalizer},
+				},
+				Spec: backend.Spec,
+				Status: fleetnetv1beta1.TrafficManagerBackendStatus{
+					Conditions: buildFalseCondition(backend.Generation),
+					Endpoints: []fleetnetv1beta1.TrafficManagerEndpointStatus{
+						{
+							Name: atmEndpointName,
+							From: &fleetnetv1beta1.FromCluster{
+								ClusterStatus: fleetnetv1beta1.ClusterStatus{Cluster: memberClusterNames[0]},
+								Weight:        ptr.To(int64(1)),
+							},
+							Weight:     ptr.To(backendWeight),
+							Target:     ptr.To(fakeprovider.ValidEndpointTarget),
+							ResourceID: fmt.Sprintf(fakeprovider.EndpointResourceIDFormat, fakeprovider.DefaultSubscriptionID, fakeprovider.DefaultResourceGroupName, profileName, atmEndpointName),
+						},
+					},
+				},
+			}
+			validator.ValidateTrafficManagerBackend(ctx, k8sClient, &want, timeout)
+
+			By("By validating the status metrics")
+			// Metrics are sorted by timestamp
+			// * true
+			// * false
+			wantMetrics = append(wantMetrics[1:], generateMetrics(backend, want.Status.Conditions[0]))
+			validateTrafficManagerBackendMetricsEmitted(wantMetrics...)
+		})
+
+		It("Deleting the duplicate internalServiceExport without updating the ServiceImport", func() {
+			Expect(k8sClient.Delete(ctx, duplicateExport)).Should(Succeed())
+		})
+
+		It("Validating trafficManagerBackend recovers the cluster endpoint", func() {
+			atmEndpointNames := []string{
+				fmt.Sprintf(AzureResourceEndpointNameFormat, backendName+"#", serviceName, memberClusterNames[0]),
+				fmt.Sprintf(AzureResourceEndpointNameFormat, backendName+"#", serviceName, memberClusterNames[3]),
+			}
+			want := fleetnetv1beta1.TrafficManagerBackend{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       backendName,
+					Namespace:  testNamespace,
+					Finalizers: []string{objectmeta.TrafficManagerBackendFinalizer, objectmeta.MetricsFinalizer},
+				},
+				Spec: backend.Spec,
+				Status: fleetnetv1beta1.TrafficManagerBackendStatus{
+					Conditions: buildTrueCondition(backend.Generation),
+					Endpoints: []fleetnetv1beta1.TrafficManagerEndpointStatus{
+						{
+							Name: atmEndpointNames[0],
+							From: &fleetnetv1beta1.FromCluster{
+								ClusterStatus: fleetnetv1beta1.ClusterStatus{Cluster: memberClusterNames[0]},
+								Weight:        ptr.To(int64(1)),
+							},
+							Weight:     ptr.To(backendWeight / 2),
+							Target:     ptr.To(fakeprovider.ValidEndpointTarget),
+							ResourceID: fmt.Sprintf(fakeprovider.EndpointResourceIDFormat, fakeprovider.DefaultSubscriptionID, fakeprovider.DefaultResourceGroupName, profileName, atmEndpointNames[0]),
+						},
+						{
+							Name: atmEndpointNames[1],
+							From: &fleetnetv1beta1.FromCluster{
+								ClusterStatus: fleetnetv1beta1.ClusterStatus{Cluster: memberClusterNames[3]},
+								Weight:        ptr.To(int64(1)),
+							},
+							Weight:     ptr.To(backendWeight / 2),
+							Target:     ptr.To(fakeprovider.ValidEndpointTarget),
+							ResourceID: fmt.Sprintf(fakeprovider.EndpointResourceIDFormat, fakeprovider.DefaultSubscriptionID, fakeprovider.DefaultResourceGroupName, profileName, atmEndpointNames[1]),
+						},
+					},
+				},
+			}
+			validator.ValidateTrafficManagerBackend(ctx, k8sClient, &want, timeout)
+
+			By("By validating the status metrics")
+			// Metrics are sorted by timestamp
+			// * false
+			// * true
+			wantMetrics = append(wantMetrics[1:], generateMetrics(backend, want.Status.Conditions[0]))
+			validateTrafficManagerBackendMetricsEmitted(wantMetrics...)
+		})
+
+		It("Removing the duplicate internalServiceExport finalizer", func() {
+			Eventually(func() error {
+				export := &fleetnetv1alpha1.InternalServiceExport{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(duplicateExport), export); err != nil {
+					return client.IgnoreNotFound(err)
+				}
+				controllerutil.RemoveFinalizer(export, objectmeta.InternalServiceExportFinalizer)
+				return k8sClient.Update(ctx, export)
+			}, timeout, interval).Should(Succeed())
+		})
+
 		It("Updating the internalServiceExport weight", func() {
 			internalServiceExport := &fleetnetv1alpha1.InternalServiceExport{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
@@ -1269,6 +1401,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
 			internalServiceExport.Spec.IsInternalLoadBalancer = true
 			Expect(k8sClient.Update(ctx, internalServiceExport)).Should(Succeed(), "failed to create internalServiceExport")
+			waitForTrafficManagerBackendPending(ctx, backendNamespacedName)
 			updateInternalServiceExportProcessedGeneration(ctx, internalServiceExport)
 		})
 
@@ -1303,6 +1436,7 @@ var _ = Describe("Test TrafficManagerBackend Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: internalServiceExports[0].Namespace, Name: internalServiceExports[0].Name}, internalServiceExport)).Should(Succeed())
 			internalServiceExport.Spec.IsInternalLoadBalancer = false
 			Expect(k8sClient.Update(ctx, internalServiceExport)).Should(Succeed(), "failed to create internalServiceExport")
+			waitForTrafficManagerBackendPending(ctx, backendNamespacedName)
 			updateInternalServiceExportProcessedGeneration(ctx, internalServiceExport)
 		})
 
