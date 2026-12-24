@@ -153,6 +153,13 @@ var _ = Describe("endpointsliceexport controller", func() {
 		var endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport
 
 		BeforeEach(func() {
+			// Earlier specs confirm deletions with live reads; wait for the cache to catch up before asserting on it.
+			Eventually(func() ([]fleetnetv1alpha1.EndpointSliceImport, error) {
+				endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}
+				err := hubClient.List(ctx, endpointSliceImportList)
+				return endpointSliceImportList.Items, err
+			}, eventuallyTimeout, eventuallyInterval).Should(BeEmpty())
+
 			endpointSliceExport = ipv4EndpointSliceExport()
 			endpointSliceExport.Finalizers = []string{}
 			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
