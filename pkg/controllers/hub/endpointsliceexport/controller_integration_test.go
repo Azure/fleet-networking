@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
@@ -104,24 +105,16 @@ var _ = Describe("endpointsliceexport controller", func() {
 
 		BeforeEach(func() {
 			endpointSliceExport = ipv4EndpointSliceExport()
-			endpointSliceExportSpec := endpointSliceExport.Spec
+			// Create the EndpointSliceExport first (before its ServiceImport exists, so that it is not distributed
+			// yet) so that the EndpointSliceImports can record it, by UID, as their source.
+			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
 
-			endpointSliceImportB = &fleetnetv1alpha1.EndpointSliceImport{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: hubNSForMemberB,
-					Name:      endpointSliceExportName,
-				},
-				Spec: *endpointSliceExportSpec.DeepCopy(),
-			}
+			endpointSliceImportB = ownedEndpointSliceImport(hubNSForMemberB, endpointSliceExport)
+			endpointSliceImportB.UID = ""
 			Expect(hubClient.Create(ctx, endpointSliceImportB)).Should(Succeed())
 
-			endpointSliceImportC = &fleetnetv1alpha1.EndpointSliceImport{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: hubNSForMemberC,
-					Name:      endpointSliceExportName,
-				},
-				Spec: *endpointSliceExportSpec.DeepCopy(),
-			}
+			endpointSliceImportC = ownedEndpointSliceImport(hubNSForMemberC, endpointSliceExport)
+			endpointSliceImportC.UID = ""
 			Expect(hubClient.Create(ctx, endpointSliceImportC)).Should(Succeed())
 
 			svcImport = unfulfilledAndRequestedServiceImport()
@@ -129,7 +122,6 @@ var _ = Describe("endpointsliceexport controller", func() {
 			fulfillSvcImport(svcImport)
 			Expect(hubClient.Status().Update(ctx, svcImport)).Should(Succeed())
 
-			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
 			Expect(hubClient.Delete(ctx, endpointSliceExport)).Should(Succeed())
 		})
 
@@ -545,7 +537,6 @@ var _ = Describe("endpointsliceexport controller", func() {
 
 			endpointSliceExport = ipv4EndpointSliceExport()
 			endpointSliceExport.Finalizers = []string{}
-			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
 		})
 
 		AfterEach(func() {
@@ -575,6 +566,8 @@ var _ = Describe("endpointsliceexport controller", func() {
 		})
 
 		It("should distribute endpointslice to member clusters", func() {
+			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
+
 			// Check if the EndpointSlice has been distributed.
 			Eventually(func() bool {
 				endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}
@@ -620,6 +613,112 @@ var _ = Describe("endpointsliceexport controller", func() {
 				}
 				return true
 			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+		})
+
+		It("should adopt a requested legacy import in place when its export name is unique", func() {
+			legacyImport := legacyEndpointSliceImport(hubNSForMemberB, endpointSliceExport.Spec)
+			legacyImport.UID = ""
+			legacyImport.Spec.Endpoints[0].Addresses = []string{altIPAddr}
+			Expect(hubClient.Create(ctx, legacyImport)).Should(Succeed())
+			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				got := &fleetnetv1alpha1.EndpointSliceImport{}
+				g.Expect(hubAPIReader.Get(ctx, endpointSliceImportBKey, got)).To(Succeed())
+				g.Expect(got.UID).To(Equal(legacyImport.UID))
+				g.Expect(matchEndpointSliceImportSource(got, endpointSliceExport)).To(Equal(sourceExact))
+				g.Expect(cmp.Diff(endpointSliceExport.Spec, got.Spec)).To(BeEmpty())
+			}, eventuallyTimeout, eventuallyInterval).Should(Succeed())
+		})
+	})
+
+	Context("colliding endpointsliceexport from another member cluster", func() {
+		var endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport
+		var collidingEndpointSliceExport *fleetnetv1alpha1.EndpointSliceExport
+		var svcImport *fleetnetv1alpha1.ServiceImport
+		collidingEndpointSliceExportKey := types.NamespacedName{Namespace: hubNSForMemberAtk, Name: endpointSliceExportName}
+
+		// importsDistributedFrom returns true if the EndpointSliceImports in member clusters B and C are both
+		// distributed from the given EndpointSliceExport.
+		importsDistributedFrom := func(endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) bool {
+			for _, key := range []types.NamespacedName{endpointSliceImportBKey, endpointSliceImportCKey} {
+				endpointSliceImport := &fleetnetv1alpha1.EndpointSliceImport{}
+				if err := hubAPIReader.Get(ctx, key, endpointSliceImport); err != nil {
+					return false
+				}
+				if matchEndpointSliceImportSource(endpointSliceImport, endpointSliceExport) != sourceExact ||
+					!cmp.Equal(endpointSliceImport.Spec, endpointSliceExport.Spec) {
+					return false
+				}
+			}
+			return true
+		}
+
+		BeforeEach(func() {
+			svcImport = unfulfilledAndRequestedServiceImport()
+			Expect(hubClient.Create(ctx, svcImport)).Should(Succeed())
+			fulfillSvcImport(svcImport)
+			Expect(hubClient.Status().Update(ctx, svcImport)).Should(Succeed())
+
+			endpointSliceExport = ipv4EndpointSliceExport()
+			endpointSliceExport.Finalizers = []string{}
+			Expect(hubClient.Create(ctx, endpointSliceExport)).Should(Succeed())
+			Eventually(func() bool {
+				return importsDistributedFrom(endpointSliceExport)
+			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+
+			collidingEndpointSliceExport = ipv4EndpointSliceExport()
+			collidingEndpointSliceExport.Namespace = hubNSForMemberAtk
+			collidingEndpointSliceExport.Finalizers = []string{}
+			collidingEndpointSliceExport.Spec.Endpoints = []fleetnetv1alpha1.Endpoint{{Addresses: []string{"6.6.6.6"}}}
+			Expect(hubClient.Create(ctx, collidingEndpointSliceExport)).Should(Succeed())
+		})
+
+		AfterEach(func() {
+			// The spec deletes the colliding export itself; also delete it here in case the spec failed earlier.
+			Expect(client.IgnoreNotFound(hubClient.Delete(ctx, &fleetnetv1alpha1.EndpointSliceExport{
+				ObjectMeta: metav1.ObjectMeta{Namespace: collidingEndpointSliceExportKey.Namespace, Name: collidingEndpointSliceExportKey.Name},
+			}))).Should(Succeed())
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, collidingEndpointSliceExportKey, &fleetnetv1alpha1.EndpointSliceExport{})
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+
+			Expect(hubClient.Delete(ctx, endpointSliceExport)).Should(Succeed())
+			Eventually(func() bool {
+				endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}
+				if err := hubClient.List(ctx, endpointSliceImportList); err != nil || len(endpointSliceImportList.Items) != 0 {
+					return false
+				}
+				return errors.IsNotFound(hubAPIReader.Get(ctx, endpointSliceExportKey, endpointSliceExport))
+			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+
+			Expect(hubClient.Delete(ctx, svcImport)).Should(Succeed())
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, svcImportKey, svcImport)
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+		})
+
+		It("should neither overwrite nor withdraw endpointsliceimports distributed from another export", func() {
+			// The colliding EndpointSliceExport is processed (cleanup finalizer added) ...
+			Eventually(func() bool {
+				if err := hubAPIReader.Get(ctx, collidingEndpointSliceExportKey, collidingEndpointSliceExport); err != nil {
+					return false
+				}
+				return cmp.Equal(collidingEndpointSliceExport.Finalizers, []string{endpointSliceExportCleanupFinalizer})
+			}, eventuallyTimeout, eventuallyInterval).Should(BeTrue())
+			// ... but does not take over the existing EndpointSliceImports.
+			Consistently(func() bool {
+				return importsDistributedFrom(endpointSliceExport)
+			}, consistentlyDuration, consistentlyInterval).Should(BeTrue())
+
+			// Deleting the colliding EndpointSliceExport does not withdraw the existing EndpointSliceImports.
+			Expect(hubClient.Delete(ctx, collidingEndpointSliceExport)).Should(Succeed())
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, collidingEndpointSliceExportKey, collidingEndpointSliceExport)
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+			Consistently(func() bool {
+				return importsDistributedFrom(endpointSliceExport)
+			}, consistentlyDuration, consistentlyInterval).Should(BeTrue())
 		})
 	})
 
