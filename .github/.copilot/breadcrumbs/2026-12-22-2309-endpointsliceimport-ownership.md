@@ -85,3 +85,9 @@ The user narrowed this PR to the core ownership fix: source annotations, ownersh
 conflict handling, stale-UID takeover and legacy adoption. Admission policies, accepted-exporter
 validation (ServiceImport/InternalServiceExport/Traffic Manager) and live-read hardening were
 removed and are kept on branch `backup/pr482-full` for follow-up PRs.
+
+## Review round after scope reduction
+
+- [x] Colliding-export envtest spec also deletes the colliding export in teardown.
+- [x] Doc clarifies that ownership checks govern hub reconciliation, not direct API writes.
+- Exporter-eligibility validation declined as out of scope (follow-up, see `backup/pr482-full`).

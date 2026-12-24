@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	"go.goms.io/fleet-networking/pkg/common/objectmeta"
@@ -674,6 +675,12 @@ var _ = Describe("endpointsliceexport controller", func() {
 		})
 
 		AfterEach(func() {
+			// The spec deletes the colliding export itself; also delete it here in case the spec failed earlier.
+			Expect(client.IgnoreNotFound(hubClient.Delete(ctx, collidingEndpointSliceExport))).Should(Succeed())
+			Eventually(func() error {
+				return hubAPIReader.Get(ctx, collidingEndpointSliceExportKey, &fleetnetv1alpha1.EndpointSliceExport{})
+			}, eventuallyTimeout, eventuallyInterval).Should(MatchError(errors.IsNotFound, "NotFound"))
+
 			Expect(hubClient.Delete(ctx, endpointSliceExport)).Should(Succeed())
 			Eventually(func() bool {
 				endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}

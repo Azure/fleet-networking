@@ -10,12 +10,17 @@ distributed from, using these annotations on the `EndpointSliceImport`:
 | `networking.fleet.azure.com/source-endpointsliceexport-uid` | UID of the source `EndpointSliceExport` |
 
 The values come from the `EndpointSliceExport` object metadata, never from its (member-controlled) spec.
-Once ownership is recorded, only the recorded source can update or withdraw the import:
+Once ownership is recorded, the hub controller only updates or withdraws the import when reconciling the recorded
+source:
 
 - If an `EndpointSliceImport` records the same namespace and name but a different UID (the export was deleted and
   recreated by the same member cluster), the current export takes it over in place and updates the recorded UID,
   or withdraws it when it is no longer needed.
 - If an `EndpointSliceImport` with the same name records a different source, it is left untouched.
+
+These checks govern hub reconciliation only; they do not restrict direct API writes. Member agents can still write
+`EndpointSliceImport`s in their own reserved hub namespace, so the source annotations are only as trustworthy as the
+set of identities allowed to change them.
 
 ## Automatic migration of legacy imports
 
