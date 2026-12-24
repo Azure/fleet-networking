@@ -58,6 +58,13 @@ func setUpResources() {
 	}
 	Expect(hubClient.Create(ctx, &hubNSC)).Should(Succeed())
 
+	hubNSAtk := corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: hubNSForMemberAtk,
+		},
+	}
+	Expect(hubClient.Create(ctx, &hubNSAtk)).Should(Succeed())
+
 	memberNSInHub := corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: memberUserNS,
