@@ -206,3 +206,10 @@ Validation passed: envtest-backed `endpointsliceexport`, `internalserviceexport`
   sharing `withdrawOwnedEndpointSliceImports` with deletion). Regression subtests cover removed and still-present
   service exports.
 - [x] Validation: endpointsliceexport envtest suite (incl. admission specs), go vet, make lint, git diff --check.
+
+## Review round 4
+
+- [x] Helm chart test decodes multiple named `ValidatingAdmissionPolicy`/bindings (ESI + ISE policies).
+- [x] TM: a cluster with a pending candidate is never marked invalid by an ineligible duplicate; reconciliation waits instead of deleting the working endpoint.
+- [x] ESE: eligibility and "service unexported" checks list InternalServiceExports live (namespace-scoped, filtered in memory) instead of the cached index, so a stale cache cannot trigger a withdrawal. Removed the unused ISE index plumbing.
+- Validation: helm tests and focused unit tests pass locally; full envtest suites run in CI.

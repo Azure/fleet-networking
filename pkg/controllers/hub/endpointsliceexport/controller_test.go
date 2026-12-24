@@ -25,6 +25,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	fleetnetv1alpha1 "go.goms.io/fleet-networking/api/v1alpha1"
 	fleetnetv1beta1 "go.goms.io/fleet-networking/api/v1beta1"
@@ -556,9 +557,6 @@ func newOwnershipTestReconciler(t *testing.T, serviceImport *fleetnetv1alpha1.Se
 		}).
 		WithIndex(&fleetnetv1alpha1.EndpointSliceExport{}, endpointSliceExportOwnerSvcNamespacedNameFieldKey, endpointSliceExportIndexerFunc).
 		WithIndex(&fleetnetv1alpha1.EndpointSliceImport{}, endpointSliceImportNameFieldKey, endpointSliceImportIndexerFunc).
-		WithIndex(&fleetnetv1alpha1.InternalServiceExport{}, internalServiceExportServiceFieldKey, func(o client.Object) []string {
-			return []string{o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName}
-		}).
 		WithObjects(allObjects...).
 		Build()
 	return &Reconciler{HubClient: fakeHubClient, hubAPIReader: fakeHubClient}, fakeHubClient
@@ -656,9 +654,11 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
 			stillExports bool
+			staleCache   bool
 		}{
 			{name: "service export removed", stillExports: false},
 			{name: "service export still present", stillExports: true},
+			{name: "service export missing only from the cache", stillExports: true, staleCache: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				exportC := exportFrom(hubNSForMemberC, "uid-c", ipAddr)
@@ -667,6 +667,16 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 				unexported := svcImport()
 				unexported.Status = fleetnetv1alpha1.ServiceImportStatus{}
 				r, c := newReconcilerFor(unexported, map[string]bool{hubNSForMemberC: !tc.stillExports}, exportC, owned, legacy)
+				if tc.staleCache {
+					r.HubClient = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+						List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+							if _, ok := list.(*fleetnetv1alpha1.InternalServiceExportList); ok {
+								return nil
+							}
+							return cl.List(ctx, list, opts...)
+						},
+					})
+				}
 
 				reconcile(t, r, exportC)
 				err := c.Get(ctx, importBKey, &fleetnetv1alpha1.EndpointSliceImport{})

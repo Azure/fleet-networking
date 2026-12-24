@@ -156,12 +156,6 @@ var _ = BeforeSuite(func() {
 	Expect(hubClient).NotTo(BeNil())
 	hubAPIReader = hubCtrlMgr.GetAPIReader()
 
-	// The hub ServiceImport controller registers this index in production.
-	Expect(hubCtrlMgr.GetFieldIndexer().IndexField(ctx, &fleetnetv1alpha1.InternalServiceExport{}, internalServiceExportServiceFieldKey,
-		func(o client.Object) []string {
-			return []string{o.(*fleetnetv1alpha1.InternalServiceExport).Spec.ServiceReference.NamespacedName}
-		})).To(Succeed())
-
 	err = (&Reconciler{
 		HubClient: hubClient,
 	}).SetupWithManager(ctx, hubCtrlMgr)

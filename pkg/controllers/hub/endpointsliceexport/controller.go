@@ -39,8 +39,6 @@ const (
 
 	endpointSliceImportNameFieldKey                   = ".metadata.name"
 	endpointSliceExportOwnerSvcNamespacedNameFieldKey = ".spec.ownerServiceReference.namespacedName"
-	// internalServiceExportServiceFieldKey is the InternalServiceExport index registered by the hub ServiceImport controller.
-	internalServiceExportServiceFieldKey = ".spec.serviceReference.namespacedName"
 
 	endpointSliceExportRetryInterval = time.Second * 5
 	// endpointSliceImportConflictRetryInterval is the interval at which an EndpointSliceExport is requeued when
@@ -426,32 +424,36 @@ func (r *Reconciler) endpointSliceExportSourceStatus(ctx context.Context, servic
 	return sourceAccepted, hasMatchingServiceExport, err
 }
 
-// hasMatchingInternalServiceExport finds candidates through the cached service-reference index and verifies
-// them with live reads, so that a stale cache cannot authorize distribution.
+// hasMatchingInternalServiceExport reads InternalServiceExports live, so that a stale cache can neither authorize
+// distribution nor hide an export and trigger a withdrawal.
 func (r *Reconciler) hasMatchingInternalServiceExport(ctx context.Context, serviceImport *fleetnetv1alpha1.ServiceImport, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) (bool, error) {
-	exports := &fleetnetv1alpha1.InternalServiceExportList{}
-	serviceKey := types.NamespacedName{Namespace: serviceImport.Namespace, Name: serviceImport.Name}.String()
-	if err := r.HubClient.List(ctx, exports,
-		client.InNamespace(endpointSliceExport.Namespace),
-		client.MatchingFields{internalServiceExportServiceFieldKey: serviceKey}); err != nil {
+	exports, err := r.listLiveInternalServiceExports(ctx, endpointSliceExport.Namespace, serviceImport.Namespace, serviceImport.Name)
+	if err != nil {
 		return false, err
 	}
-	for i := range exports.Items {
-		if !isMatchingInternalServiceExport(&exports.Items[i], serviceImport) {
-			continue
-		}
-		export := &fleetnetv1alpha1.InternalServiceExport{}
-		if err := r.hubAPIReader.Get(ctx, client.ObjectKeyFromObject(&exports.Items[i]), export); err != nil {
-			if errors.IsNotFound(err) {
-				continue
-			}
-			return false, err
-		}
-		if isMatchingInternalServiceExport(export, serviceImport) {
+	for i := range exports {
+		if isMatchingInternalServiceExport(&exports[i], serviceImport) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// listLiveInternalServiceExports lists, from the API server, the InternalServiceExports in a member namespace
+// that reference the given Service.
+func (r *Reconciler) listLiveInternalServiceExports(ctx context.Context, memberNamespace, svcNamespace, svcName string) ([]fleetnetv1alpha1.InternalServiceExport, error) {
+	exportList := &fleetnetv1alpha1.InternalServiceExportList{}
+	if err := r.hubAPIReader.List(ctx, exportList, client.InNamespace(memberNamespace)); err != nil {
+		return nil, err
+	}
+	var exports []fleetnetv1alpha1.InternalServiceExport
+	for i := range exportList.Items {
+		ref := exportList.Items[i].Spec.ServiceReference
+		if ref.Namespace == svcNamespace && ref.Name == svcName {
+			exports = append(exports, exportList.Items[i])
+		}
+	}
+	return exports, nil
 }
 
 func isMatchingInternalServiceExport(export *fleetnetv1alpha1.InternalServiceExport, serviceImport *fleetnetv1alpha1.ServiceImport) bool {
@@ -618,22 +620,12 @@ func (r *Reconciler) withdrawOwnedEndpointSliceImports(ctx context.Context, endp
 // when its member cluster no longer has a live, non-deleting InternalServiceExport for the owner Service.
 func (r *Reconciler) withdrawImportsIfServiceUnexported(ctx context.Context, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
 	ownerSvc := endpointSliceExport.Spec.OwnerServiceReference
-	exports := &fleetnetv1alpha1.InternalServiceExportList{}
-	if err := r.HubClient.List(ctx, exports,
-		client.InNamespace(endpointSliceExport.Namespace),
-		client.MatchingFields{internalServiceExportServiceFieldKey: types.NamespacedName{Namespace: ownerSvc.Namespace, Name: ownerSvc.Name}.String()}); err != nil {
+	exports, err := r.listLiveInternalServiceExports(ctx, endpointSliceExport.Namespace, ownerSvc.Namespace, ownerSvc.Name)
+	if err != nil {
 		return err
 	}
-	for i := range exports.Items {
-		export := &fleetnetv1alpha1.InternalServiceExport{}
-		if err := r.hubAPIReader.Get(ctx, client.ObjectKeyFromObject(&exports.Items[i]), export); err != nil {
-			if errors.IsNotFound(err) {
-				continue
-			}
-			return err
-		}
-		if export.DeletionTimestamp == nil &&
-			export.Spec.ServiceReference.Namespace == ownerSvc.Namespace && export.Spec.ServiceReference.Name == ownerSvc.Name {
+	for i := range exports {
+		if exports[i].DeletionTimestamp == nil {
 			return nil
 		}
 	}

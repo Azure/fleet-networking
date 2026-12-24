@@ -548,8 +548,10 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 	}
 	internalServiceExportMap := make(map[string][]*fleetnetv1alpha1.InternalServiceExport, len(internalServiceExportList.Items))
 	// ineligibleClusters records clusters whose exports are confirmed ineligible (deleting, port-mismatched or
-	// conflicted); unlike exports still awaiting processing, they do not block reconciling the other clusters.
+	// conflicted); unlike exports still awaiting processing (pendingClusters), they do not block reconciling the
+	// other clusters.
 	ineligibleClusters := make(map[string]error)
+	pendingClusters := make(map[string]bool)
 	for i, export := range internalServiceExportList.Items {
 		if export.Spec.ServiceReference.Namespace != serviceImport.Namespace ||
 			export.Spec.ServiceReference.Name != serviceImport.Name {
@@ -575,7 +577,8 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 			continue
 		case !controllerutil.ContainsFinalizer(&internalServiceExportList.Items[i], objectmeta.InternalServiceExportFinalizer),
 			!condition.IsConditionStatusFalse(conflictCondition, export.Generation):
-			continue // still awaiting processing
+			pendingClusters[clusterID] = true
+			continue
 		}
 		if export.Spec.ServiceReference.ClusterID != clusterID {
 			klog.ErrorS(fmt.Errorf("cluster ID does not match member namespace"),
@@ -592,7 +595,7 @@ func (r *Reconciler) validateAndProcessServiceImportForBackend(ctx context.Conte
 	var totalWeight int64
 	for _, clusterStatus := range serviceImport.Status.Clusters {
 		internalServiceExport := internalServiceExportMap[clusterStatus.Cluster]
-		if ineligibleErr, ok := ineligibleClusters[clusterStatus.Cluster]; len(internalServiceExport) == 0 && ok {
+		if ineligibleErr, ok := ineligibleClusters[clusterStatus.Cluster]; len(internalServiceExport) == 0 && ok && !pendingClusters[clusterStatus.Cluster] {
 			invalidServices[clusterStatus.Cluster] = ineligibleErr
 			continue
 		}

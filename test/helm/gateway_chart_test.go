@@ -24,6 +24,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -54,7 +55,7 @@ func TestGatewayChartDisabled(t *testing.T) {
 	got := renderChart(t)
 	if got.deployment == nil || got.account == nil || got.role == nil || got.binding == nil ||
 		got.clusterRole != nil || got.clusterBinding != nil || got.class != nil ||
-		got.admissionPolicy != nil || got.admissionBinding != nil {
+		len(got.admissionPolicies) != 0 || len(got.admissionBindings) != 0 {
 		t.Fatalf("disabled resource inventory = %#v", got)
 	}
 	deployment, container := got.deployment, got.deployment.Spec.Template.Spec.Containers[0]
@@ -361,9 +362,15 @@ func TestHubNetChartAFDGatewayClassInstaller(t *testing.T) {
 				t.Fatalf("helm template: %v\n%s", err, output)
 			}
 			got := decodeRenderedChart(t, output)
-			if got.admissionPolicy == nil || got.admissionBinding == nil ||
-				got.admissionBinding.Spec.PolicyName != got.admissionPolicy.Name {
-				t.Fatal("hub networking chart must render an admission policy and its binding")
+			for _, suffix := range []string{"endpointsliceimport-source", "internalserviceexport-status"} {
+				name := "hub-net-hub-net-controller-manager.fleet-system." + suffix
+				binding := got.admissionBindings[name]
+				if got.admissionPolicies[name] == nil || binding == nil || binding.Spec.PolicyName != name {
+					t.Fatalf("hub networking chart must render admission policy %q and its binding", name)
+				}
+			}
+			if len(got.admissionPolicies) != 2 || len(got.admissionBindings) != 2 {
+				t.Fatalf("unexpected admission policies %d and bindings %d, want 2 each", len(got.admissionPolicies), len(got.admissionBindings))
 			}
 			initContainers := got.deployment.Spec.Template.Spec.InitContainers
 			if len(initContainers) != tt.wantInit {
@@ -404,15 +411,16 @@ func runHelm(t *testing.T, args ...string) ([]byte, error) {
 }
 
 type renderedChart struct {
-	deployment       *appsv1.Deployment
-	account          *corev1.ServiceAccount
-	role             *rbacv1.Role
-	binding          *rbacv1.RoleBinding
-	clusterRole      *rbacv1.ClusterRole
-	clusterBinding   *rbacv1.ClusterRoleBinding
-	class            *gatewayv1.GatewayClass
-	admissionPolicy  *admissionv1.ValidatingAdmissionPolicy
-	admissionBinding *admissionv1.ValidatingAdmissionPolicyBinding
+	deployment     *appsv1.Deployment
+	account        *corev1.ServiceAccount
+	role           *rbacv1.Role
+	binding        *rbacv1.RoleBinding
+	clusterRole    *rbacv1.ClusterRole
+	clusterBinding *rbacv1.ClusterRoleBinding
+	class          *gatewayv1.GatewayClass
+	// Admission policies and bindings keyed by name.
+	admissionPolicies map[string]*admissionv1.ValidatingAdmissionPolicy
+	admissionBindings map[string]*admissionv1.ValidatingAdmissionPolicyBinding
 }
 
 func renderChart(t *testing.T, flags ...string) renderedChart {
@@ -451,10 +459,16 @@ func decodeRenderedChart(t *testing.T, output []byte) renderedChart {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen[kind.Kind] {
-			t.Fatalf("duplicate rendered kind %s", kind.Kind)
+		key := kind.Kind
+		switch object.(type) {
+		case *admissionv1.ValidatingAdmissionPolicy, *admissionv1.ValidatingAdmissionPolicyBinding:
+			// The hub chart renders several named admission policies and bindings.
+			key += "/" + object.(metav1.Object).GetName()
 		}
-		seen[kind.Kind] = true
+		if seen[key] {
+			t.Fatalf("duplicate rendered resource %s", key)
+		}
+		seen[key] = true
 		switch object := object.(type) {
 		case *appsv1.Deployment:
 			got.deployment = object
@@ -471,9 +485,15 @@ func decodeRenderedChart(t *testing.T, output []byte) renderedChart {
 		case *gatewayv1.GatewayClass:
 			got.class = object
 		case *admissionv1.ValidatingAdmissionPolicy:
-			got.admissionPolicy = object
+			if got.admissionPolicies == nil {
+				got.admissionPolicies = map[string]*admissionv1.ValidatingAdmissionPolicy{}
+			}
+			got.admissionPolicies[object.Name] = object
 		case *admissionv1.ValidatingAdmissionPolicyBinding:
-			got.admissionBinding = object
+			if got.admissionBindings == nil {
+				got.admissionBindings = map[string]*admissionv1.ValidatingAdmissionPolicyBinding{}
+			}
+			got.admissionBindings[object.Name] = object
 		default:
 			t.Fatalf("unexpected rendered resource %T", object)
 		}
