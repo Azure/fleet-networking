@@ -28,6 +28,10 @@ that dedicated identity. The policy does not exempt `system:kube-controller-mana
 that share controller-manager credentials may leave namespaces terminating when import deletion is
 denied.
 
+A second chart policy reserves `InternalServiceExport` status and its hub cleanup finalizer for the same
+service account, because the hub only distributes imports from exports it has processed. Members can still
+create, update, and delete their exports.
+
 For deployments that do not use the chart, install equivalent admission protection for the actual hub
 writer before rolling out the ownership-aware controller. Keep the policy, its binding, and the hub writer
 identity outside member control. Admission does not verify annotations already stored before enforcement;

@@ -652,6 +652,35 @@ func TestReconcileEndpointSliceImportOwnership(t *testing.T) {
 		getOwnershipTestImport(t, c, types.NamespacedName{Namespace: hubNSForMemberA, Name: endpointSliceExportName})
 	})
 
+	t.Run("removing the last service export withdraws only owned imports", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			stillExports bool
+		}{
+			{name: "service export removed", stillExports: false},
+			{name: "service export still present", stillExports: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exportC := exportFrom(hubNSForMemberC, "uid-c", ipAddr)
+				owned := ownedEndpointSliceImport(hubNSForMemberB, exportC)
+				legacy := legacyEndpointSliceImport(hubNSForMemberA, exportC.Spec)
+				unexported := svcImport()
+				unexported.Status = fleetnetv1alpha1.ServiceImportStatus{}
+				r, c := newReconcilerFor(unexported, map[string]bool{hubNSForMemberC: !tc.stillExports}, exportC, owned, legacy)
+
+				reconcile(t, r, exportC)
+				err := c.Get(ctx, importBKey, &fleetnetv1alpha1.EndpointSliceImport{})
+				if tc.stillExports && err != nil {
+					t.Fatalf("EndpointSliceImport Get(B), got %v, want no error", err)
+				}
+				if !tc.stillExports && !errors.IsNotFound(err) {
+					t.Fatalf("EndpointSliceImport Get(B), got %v, want NotFound", err)
+				}
+				getOwnershipTestImport(t, c, types.NamespacedName{Namespace: hubNSForMemberA, Name: endpointSliceExportName})
+			})
+		}
+	})
+
 	t.Run("export can distribute after its cluster is accepted", func(t *testing.T) {
 		exportAtk := exportFrom(hubNSForMemberAtk, "uid-atk", "6.6.6.6")
 		r, c := newReconciler(exportAtk)

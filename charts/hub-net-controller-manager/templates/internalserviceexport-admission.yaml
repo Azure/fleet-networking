@@ -1,0 +1,39 @@
+{{- $name := printf "%s.%s.internalserviceexport-status" (include "hub-net-controller-manager.fullname" .) .Values.fleetSystemNamespace }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.fleet.azure.com"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["internalserviceexports", "internalserviceexports/status"]
+        scope: Namespaced
+  matchConditions:
+    - name: not-hub-networking
+      expression: >-
+        request.userInfo.username != {{ printf "system:serviceaccount:%s:%s-sa" .Values.fleetSystemNamespace (include "hub-net-controller-manager.fullname" .) | quote }}
+  variables:
+    - name: finalizer
+      expression: "'networking.fleet.azure.com/internal-svc-export-cleanup'"
+    - name: hadFinalizer
+      expression: >-
+        oldObject != null && has(oldObject.metadata.finalizers) && variables.finalizer in oldObject.metadata.finalizers
+    - name: hasFinalizer
+      expression: "has(object.metadata.finalizers) && variables.finalizer in object.metadata.finalizers"
+  validations:
+    - expression: >-
+        !(has(request.subResource) && request.subResource == 'status')
+        && variables.hadFinalizer == variables.hasFinalizer
+      message: Only the hub networking controller may update InternalServiceExport status or its cleanup finalizer.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]

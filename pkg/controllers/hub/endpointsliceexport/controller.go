@@ -203,6 +203,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// and the system does not get to withdraw exported EndpointSlices from the Service yet. The controller
 		// will requeue the EndpointSliceExport and wait until the state stablizes.
 		klog.V(2).InfoS("ServiceImport does not exist", "serviceImport", svcImportRef, "endpointSliceExport", endpointSliceExportRef)
+		if err := r.withdrawImportsIfServiceUnexported(ctx, endpointSliceExport); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{RequeueAfter: endpointSliceExportRetryInterval}, nil
 	case err != nil:
 		// An unexpected error occurs.
@@ -215,6 +218,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		klog.V(2).InfoS("ServiceImport is being processed (no accepted exports yet)",
 			"serviceImport", svcImportRef,
 			"endpointSliceExport", endpointSliceExportRef)
+		if err := r.withdrawImportsIfServiceUnexported(ctx, endpointSliceExport); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{RequeueAfter: endpointSliceExportRetryInterval}, nil
 	}
 
@@ -561,6 +567,20 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) err
 
 // withdrawEndpointSliceImports withdraws EndpointSliceImports distributed across the fleet.
 func (r *Reconciler) withdrawAllEndpointSliceImports(ctx context.Context, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
+	if err := r.withdrawOwnedEndpointSliceImports(ctx, endpointSliceExport); err != nil {
+		return err
+	}
+
+	// Remove the EndpointSliceExport cleanup finalizer.
+	if err := r.removeEndpointSliceExportCleanupFinalizer(ctx, endpointSliceExport); err != nil {
+		klog.ErrorS(err, "Failed to remove EndpointSliceImport cleanup finalizer", "endpointSliceExport", klog.KObj(endpointSliceExport))
+		return err
+	}
+	return nil
+}
+
+// withdrawOwnedEndpointSliceImports withdraws the EndpointSliceImports distributed from an EndpointSliceExport.
+func (r *Reconciler) withdrawOwnedEndpointSliceImports(ctx context.Context, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
 	// List all EndpointSlices distributed as EndpointSliceImports.
 	endpointSliceImportList := &fleetnetv1alpha1.EndpointSliceImportList{}
 	listOpts := client.MatchingFields{
@@ -591,13 +611,35 @@ func (r *Reconciler) withdrawAllEndpointSliceImports(ctx context.Context, endpoi
 			return err
 		}
 	}
+	return nil
+}
 
-	// Remove the EndpointSliceExport cleanup finalizer.
-	if err := r.removeEndpointSliceExportCleanupFinalizer(ctx, endpointSliceExport); err != nil {
-		klog.ErrorS(err, "Failed to remove EndpointSliceImport cleanup finalizer", "endpointSliceExport", klog.KObj(endpointSliceExport))
+// withdrawImportsIfServiceUnexported withdraws the EndpointSliceImports distributed from an EndpointSliceExport
+// when its member cluster no longer has a live, non-deleting InternalServiceExport for the owner Service.
+func (r *Reconciler) withdrawImportsIfServiceUnexported(ctx context.Context, endpointSliceExport *fleetnetv1alpha1.EndpointSliceExport) error {
+	ownerSvc := endpointSliceExport.Spec.OwnerServiceReference
+	exports := &fleetnetv1alpha1.InternalServiceExportList{}
+	if err := r.HubClient.List(ctx, exports,
+		client.InNamespace(endpointSliceExport.Namespace),
+		client.MatchingFields{internalServiceExportServiceFieldKey: types.NamespacedName{Namespace: ownerSvc.Namespace, Name: ownerSvc.Name}.String()}); err != nil {
 		return err
 	}
-	return nil
+	for i := range exports.Items {
+		export := &fleetnetv1alpha1.InternalServiceExport{}
+		if err := r.hubAPIReader.Get(ctx, client.ObjectKeyFromObject(&exports.Items[i]), export); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if export.DeletionTimestamp == nil &&
+			export.Spec.ServiceReference.Namespace == ownerSvc.Namespace && export.Spec.ServiceReference.Name == ownerSvc.Name {
+			return nil
+		}
+	}
+	klog.V(2).InfoS("Owner Service is no longer exported; withdraw EndpointSliceImports distributed from the EndpointSliceExport",
+		"endpointSliceExport", klog.KObj(endpointSliceExport))
+	return r.withdrawOwnedEndpointSliceImports(ctx, endpointSliceExport)
 }
 
 // deleteEndpointSliceImport deletes an EndpointSliceImport, on the condition that it has not been replaced or

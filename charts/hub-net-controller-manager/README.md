@@ -21,7 +21,9 @@ This chart requires Kubernetes 1.30 or later. It installs a cluster-wide
 ValidatingAdmissionPolicy and binding for `EndpointSliceImport`, tied to this
 release's service account. Other identities cannot create or delete imports,
 change their spec, source annotations, or owner references; metadata-only member
-updates remain allowed. The `system:serviceaccount:kube-system:namespace-controller`
+updates remain allowed. A second policy reserves `InternalServiceExport` status and
+its hub cleanup finalizer for the same service account, while members can still
+create, update and delete their exports. The `system:serviceaccount:kube-system:namespace-controller`
 identity alone can delete imports so namespace cleanup can proceed. Configure the
 namespace controller to use this dedicated service-account identity; shared
 `system:kube-controller-manager` credentials are not exempt and can leave

@@ -195,3 +195,14 @@ Validation passed: envtest-backed `endpointsliceexport`, `internalserviceexport`
   namespaces are skipped. Test: `TestHandleDeleteConfirmsStaleAcceptedPeerWithLiveRead`.
 - [x] Validation: envtest suites for endpointsliceexport, internalserviceexport, trafficmanagerbackend; go vet;
   make lint; git diff --check.
+
+## PR #482 review loop (round 3)
+
+- [x] Hub chart: new `internalserviceexport-admission.yaml` VAP denies non-hub writes to
+  `internalserviceexports/status` and adding/removing the hub cleanup finalizer; member spec/metadata
+  updates, create and delete stay allowed. Admission envtest spec added; README and ownership doc updated.
+- [x] ESE: when the ServiceImport is missing or has no clusters, withdraw owned imports if the source namespace
+  has no live, non-deleting InternalServiceExport for the owner Service (`withdrawImportsIfServiceUnexported`,
+  sharing `withdrawOwnedEndpointSliceImports` with deletion). Regression subtests cover removed and still-present
+  service exports.
+- [x] Validation: endpointsliceexport envtest suite (incl. admission specs), go vet, make lint, git diff --check.
