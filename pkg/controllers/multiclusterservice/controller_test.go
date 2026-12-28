@@ -108,11 +108,16 @@ func TestReconciler_NotFound(t *testing.T) {
 }
 
 func TestHandleDelete(t *testing.T) {
+	ownerLabels := map[string]string{
+		objectmeta.ServiceLabelMCSName:      testName,
+		objectmeta.ServiceLabelMCSNamespace: testNamespace,
+	}
 	tests := []struct {
 		name          string
 		labels        map[string]string
 		service       *corev1.Service
 		serviceImport *fleetnetv1alpha1.ServiceImport
+		keepService   bool
 	}{
 		{
 			name: "having derived service and service import",
@@ -124,6 +129,7 @@ func TestHandleDelete(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      testServiceName,
 					Namespace: systemNamespace,
+					Labels:    ownerLabels,
 				},
 			},
 			serviceImport: &fleetnetv1alpha1.ServiceImport{
@@ -142,8 +148,22 @@ func TestHandleDelete(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      testServiceName,
 					Namespace: systemNamespace,
+					Labels:    ownerLabels,
 				},
 			},
+		},
+		{
+			name: "leave an unlabeled service intact",
+			labels: map[string]string{
+				objectmeta.MultiClusterServiceLabelDerivedService: testServiceName,
+			},
+			service: &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testServiceName,
+					Namespace: systemNamespace,
+				},
+			},
+			keepService: true,
 		},
 		{
 			name: "having service import",
@@ -200,7 +220,11 @@ func TestHandleDelete(t *testing.T) {
 				t.Errorf("MultiClusterService Get() %+v, got error %v, want not found error", mcs, err)
 			}
 			service := corev1.Service{}
-			if err := fakeClient.Get(ctx, types.NamespacedName{Namespace: systemNamespace, Name: testServiceName}, &service); !errors.IsNotFound(err) {
+			err = fakeClient.Get(ctx, types.NamespacedName{Namespace: systemNamespace, Name: testServiceName}, &service)
+			if tc.keepService && err != nil {
+				t.Errorf("expected unrelated Service to remain, got %v", err)
+			}
+			if !tc.keepService && !errors.IsNotFound(err) {
 				t.Errorf("Service Get() = %+v, got error %v, want not found error", service, err)
 			}
 			serviceImport := fleetnetv1alpha1.ServiceImport{}
@@ -282,8 +306,8 @@ func TestHandleUpdate(t *testing.T) {
 		Reason:             conditionReasonFoundServiceImport,
 	}
 	serviceLabel := map[string]string{
-		serviceLabelMCSName:      testName,
-		serviceLabelMCSNamespace: testNamespace,
+		objectmeta.ServiceLabelMCSName:      testName,
+		objectmeta.ServiceLabelMCSNamespace: testNamespace,
 	}
 
 	// generatedDerivedServiceName is the hash-suffixed name assigned when the mcs has no derived service label yet.
@@ -568,6 +592,7 @@ func TestHandleUpdate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      derivedServiceName,
 					Namespace: systemNamespace,
+					Labels:    serviceLabel,
 				},
 				Status: corev1.ServiceStatus{
 					LoadBalancer: loadBalancerStatus,
@@ -776,6 +801,7 @@ func TestHandleUpdate(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      derivedServiceName,
 					Namespace: systemNamespace,
+					Labels:    serviceLabel,
 				},
 				Spec: corev1.ServiceSpec{
 					Ports: []corev1.ServicePort{
@@ -1067,6 +1093,43 @@ func TestHandleUpdate(t *testing.T) {
 				t.Errorf("Old ServiceImport Get() = %+v, got error %v, want not found error", oldServiceImport, err)
 			}
 		})
+	}
+}
+
+func TestHandleUpdateDoesNotAdoptUnownedService(t *testing.T) {
+	ctx := context.Background()
+	mcs := multiClusterServiceForTest()
+	mcs.Labels = map[string]string{
+		objectmeta.MultiClusterServiceLabelDerivedService: derivedServiceName,
+	}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: derivedServiceName, Namespace: systemNamespace}}
+	serviceImport := &fleetnetv1alpha1.ServiceImport{
+		ObjectMeta: metav1.ObjectMeta{Name: mcs.Spec.ServiceImport.Name, Namespace: mcs.Namespace},
+		Status: fleetnetv1alpha1.ServiceImportStatus{
+			Clusters: []fleetnetv1alpha1.ClusterStatus{{Cluster: "member1"}},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(multiClusterServiceScheme(t)).
+		WithObjects(mcs, service, serviceImport).WithStatusSubresource(serviceImport).Build()
+	r := multiClusterServiceReconciler(fakeClient)
+
+	result, err := r.handleUpdate(ctx, mcs)
+	if err != nil || !result.Requeue {
+		t.Fatalf("handleUpdate() = (%+v, %v), want retry without error", result, err)
+	}
+	if _, found := mcs.Labels[objectmeta.MultiClusterServiceLabelDerivedService]; found {
+		t.Fatal("handleUpdate() should clear the unowned derived Service name")
+	}
+	got := &corev1.Service{}
+	if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(service), got); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(service, got, cmpopts.IgnoreFields(metav1.ObjectMeta{}, "ResourceVersion")); diff != "" {
+		t.Errorf("unowned Service changed (-want, +got):\n%s", diff)
+	}
+	// CreateOrUpdate may read a different Service than the initial ownership check did.
+	if err := r.ensureDerivedService(mcs, serviceImport, got); err == nil {
+		t.Fatal("ensureDerivedService() should reject an existing unowned Service")
 	}
 }
 

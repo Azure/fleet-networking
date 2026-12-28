@@ -39,10 +39,6 @@ const (
 	multiClusterServiceFinalizer          = "networking.fleet.azure.com/service-resources-cleanup"
 	multiClusterServiceLabelServiceImport = "networking.fleet.azure.com/service-import"
 
-	// service label
-	serviceLabelMCSName      = "networking.fleet.azure.com/multi-cluster-service-name"
-	serviceLabelMCSNamespace = "networking.fleet.azure.com/multi-cluster-service-namespace"
-
 	conditionReasonUnknownServiceImport = "UnknownServiceImport"
 	conditionReasonFoundServiceImport   = "FoundServiceImport"
 
@@ -159,20 +155,14 @@ func (r *Reconciler) deleteDerivedService(ctx context.Context, serviceName *type
 		return fmt.Errorf("failed to get derived service: %w", err)
 	}
 
-	// Note that here the controller only checks for the presence of the owner object namespace label as the two labels
-	// are always set together when the derived service is created/updated.
-	ownerMCSNamespace, foundOwnerNS := derivedSvc.GetLabels()[serviceLabelMCSNamespace]
-	ownerMCSName := derivedSvc.GetLabels()[serviceLabelMCSName]
-	if foundOwnerNS && (ownerMCSNamespace != mcs.Namespace || ownerMCSName != mcs.Name) {
-		// The derived service is owned by another MCS, which signals a name collision situation. No action needs
-		// to be taken on the linked derived service any more, as it is managed by a different MCS.
-		klog.V(2).InfoS("The derived service is owned by another MCS, no cleanup needed",
+	if !objectmeta.IsDerivedServiceOwnedBy(derivedSvc.Labels, mcs.Namespace, mcs.Name) {
+		klog.V(2).InfoS("Skipping cleanup of Service not owned by this MCS",
 			"multiClusterService", klog.KObj(mcs),
-			"derivedService", klog.KRef(serviceName.Namespace, serviceName.Name),
-			"ownerMCS", klog.KRef(ownerMCSNamespace, ownerMCSName))
+			"derivedService", klog.KRef(serviceName.Namespace, serviceName.Name))
 		return nil
 	}
-	return r.Client.Delete(ctx, derivedSvc)
+	// Delete only the Service version whose ownership we checked.
+	return r.Client.Delete(ctx, derivedSvc, client.Preconditions{ResourceVersion: &derivedSvc.ResourceVersion})
 }
 
 func (r *Reconciler) deleteServiceImport(ctx context.Context, serviceImportName *types.NamespacedName) error {
@@ -283,8 +273,8 @@ func (r *Reconciler) handleUpdate(ctx context.Context, mcs *fleetnetv1alpha1.Mul
 	// However, there might be existing MCS that were created before this change, which already had a derived service
 	// created in the old format. To ensure that such MCS continues to function with no interruption, here the controller
 	// performs an extra round of check: if the MCS has been linked with a derived service, we check if the derived service
-	// has been labeled with the namespace and name of the owner MCS; should the labels exist but do not match with that of the current
-	// MCS, we know that a name collision has occurred, and the MCS being reconciled will be assigned a new derived service
+	// has been labeled with the namespace and name of the owner MCS. If either label is missing or does not match, a
+	// name collision has occurred, and the MCS being reconciled will be assigned a new derived service
 	// using the new name format. Otherwise the MCS will continue to use the existing derived service.
 	res, err := r.verifyDerivedServiceOwnership(ctx, mcs, serviceName.Name)
 	if err != nil {
@@ -295,12 +285,8 @@ func (r *Reconciler) handleUpdate(ctx context.Context, mcs *fleetnetv1alpha1.Mul
 	case derivedSvcOwnerVeriResNotFound:
 		// The derived service has not been created yet; no further action to take here, as the following
 		// createOrUpdate step will create the derived service.
-	case derivedSvcOwnerVeriResOrphaned:
-		// The derived service exists but is missing owner information; let the following createOrUpdate step to overwrite
-		// it with the correct owner information. This normally wouldn't happen.
-		klog.V(2).InfoS("Derived service has no owner information set", "multiClusterService", mcsKObj, "derivedService", *serviceName)
-	case derivedSvcOwnerVeriResOwnedByOthers:
-		// The derived service is owned by another MCS, which signals a name collision situation. Remove the current
+	case derivedSvcOwnerVeriResNotOwned:
+		// The Service does not belong to this MCS, which signals a name collision. Remove the current
 		// derived service name label and requeue the request to let the controller generate a new derived service name
 		// for the MCS being reconciled.
 		klog.V(2).InfoS("A name collision has been found; correct the situation by removing the current derived service name label and requeue", "multiClusterService", mcsKObj, "derivedService", *serviceName)
@@ -427,11 +413,10 @@ func configureInternalLoadBalancer(mcs *fleetnetv1alpha1.MultiClusterService, se
 type derivedSvcOwnerVeriRes string
 
 const (
-	derivedSvcOwnerVeriResNotFound      derivedSvcOwnerVeriRes = "NotFound"
-	derivedSvcOwnerVeriResOrphaned      derivedSvcOwnerVeriRes = "Orphaned"
-	derivedSvcOwnerVeriResOwnedByOthers derivedSvcOwnerVeriRes = "OwnedByOthers"
-	derivedSvcOwnerVeriResSelfOwned     derivedSvcOwnerVeriRes = "SelfOwned"
-	derivedSvcOwnerVeriResUnknown       derivedSvcOwnerVeriRes = "Unknown"
+	derivedSvcOwnerVeriResNotFound  derivedSvcOwnerVeriRes = "NotFound"
+	derivedSvcOwnerVeriResNotOwned  derivedSvcOwnerVeriRes = "NotOwned"
+	derivedSvcOwnerVeriResSelfOwned derivedSvcOwnerVeriRes = "SelfOwned"
+	derivedSvcOwnerVeriResUnknown   derivedSvcOwnerVeriRes = "Unknown"
 )
 
 func (r *Reconciler) verifyDerivedServiceOwnership(
@@ -444,39 +429,16 @@ func (r *Reconciler) verifyDerivedServiceOwnership(
 		return derivedSvcOwnerVeriResUnknown, fmt.Errorf("failed to get derived service: %w", err)
 	}
 
-	// Note that here the controller only checks for the presence of the owner object namespace label as the two labels
-	// are always set together when the derived service is created/updated.
-	ownerMCSNamespace, foundOwnerNS := derivedService.GetLabels()[serviceLabelMCSNamespace]
-	ownerMCSName := derivedService.GetLabels()[serviceLabelMCSName]
-	switch {
-	case !foundOwnerNS:
-		// The owner information is missing, this normally wouldn't happen, as the derived service is created in one go
-		// with the owner information set as labels. Still, the controller handles this by letting the following createOrUpdate
-		// step to overwrite the derived service with the correct owner information.
-		return derivedSvcOwnerVeriResOrphaned, nil
-	case ownerMCSNamespace != mcs.Namespace || ownerMCSName != mcs.Name:
-		// The derived service is owned by another MCS, which signals a name collision situation. Set the controller to re-gen
-		// a new derived service name for the MCS being reconciled.
-		return derivedSvcOwnerVeriResOwnedByOthers, nil
-	default:
-		// The derived service is owned by the MCS being reconciled, which is the expected case.
-		return derivedSvcOwnerVeriResSelfOwned, nil
+	if !objectmeta.IsDerivedServiceOwnedBy(derivedService.Labels, mcs.Namespace, mcs.Name) {
+		return derivedSvcOwnerVeriResNotOwned, nil
 	}
+	return derivedSvcOwnerVeriResSelfOwned, nil
 }
 
 func (r *Reconciler) ensureDerivedService(mcs *fleetnetv1alpha1.MultiClusterService, serviceImport *fleetnetv1alpha1.ServiceImport, service *corev1.Service) error {
-	// Verify the owner reference; throw an error if the controller is trying to update a derived service
-	// that is owned by another MCS.
-	//
-	// Note that here the controller only checks for the presence of the owner object namespace label as the two labels
-	// are always set together when the derived service is created/updated.
-	ownerMCSNamespace, foundOwnerNS := service.GetLabels()[serviceLabelMCSNamespace]
-	ownerMCSName := service.GetLabels()[serviceLabelMCSName]
-	if foundOwnerNS && (ownerMCSNamespace != mcs.Namespace || ownerMCSName != mcs.Name) {
-		// The derived service is owned by another MCS, which signals a name collision situation. Fail the createOrUpdate
-		// step now.
-		return fmt.Errorf("the derived service %s/%s is owned by another MCS %s/%s (expected %s/%s); there might be a name collision",
-			service.Namespace, service.Name, ownerMCSNamespace, ownerMCSName, mcs.Namespace, mcs.Name)
+	// Recheck ownership on the object fetched by CreateOrUpdate, which may differ from the earlier lookup.
+	if service.ResourceVersion != "" && !objectmeta.IsDerivedServiceOwnedBy(service.Labels, mcs.Namespace, mcs.Name) {
+		return fmt.Errorf("existing Service %s/%s is not owned by MCS %s/%s", service.Namespace, service.Name, mcs.Namespace, mcs.Name)
 	}
 
 	svcPorts := make([]corev1.ServicePort, len(serviceImport.Status.Ports))
@@ -490,8 +452,8 @@ func (r *Reconciler) ensureDerivedService(mcs *fleetnetv1alpha1.MultiClusterServ
 		service.Labels = map[string]string{}
 	}
 
-	service.Labels[serviceLabelMCSName] = mcs.Name
-	service.Labels[serviceLabelMCSNamespace] = mcs.Namespace
+	service.Labels[objectmeta.ServiceLabelMCSName] = mcs.Name
+	service.Labels[objectmeta.ServiceLabelMCSNamespace] = mcs.Namespace
 	configureInternalLoadBalancer(mcs, service)
 	return nil
 }
@@ -551,8 +513,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *Reconciler) serviceEventHandler() handler.MapFunc {
 	return func(_ context.Context, object client.Object) []reconcile.Request {
-		namespace := object.GetLabels()[serviceLabelMCSNamespace]
-		name := object.GetLabels()[serviceLabelMCSName]
+		namespace := object.GetLabels()[objectmeta.ServiceLabelMCSNamespace]
+		name := object.GetLabels()[objectmeta.ServiceLabelMCSName]
 
 		// ignore any service which is not in the fleet system namespace and does not have two labels
 		if object.GetNamespace() != r.FleetSystemNamespace || namespace == "" || name == "" {

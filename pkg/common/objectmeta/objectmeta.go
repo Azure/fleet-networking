@@ -53,7 +53,18 @@ const (
 	// MultiClusterServiceLabelDerivedService is the label added by the MCS controller, which marks the
 	// derived Service behind a MCS.
 	MultiClusterServiceLabelDerivedService = fleetNetworkingPrefix + "derived-service"
+
+	// ServiceLabelMCSName and ServiceLabelMCSNamespace identify the MCS that owns a derived Service.
+	ServiceLabelMCSName      = fleetNetworkingPrefix + "multi-cluster-service-name"
+	ServiceLabelMCSNamespace = fleetNetworkingPrefix + "multi-cluster-service-namespace"
 )
+
+// IsDerivedServiceOwnedBy reports whether both owner labels match the MCS.
+func IsDerivedServiceOwnedBy(labels map[string]string, namespace, name string) bool {
+	ownerNamespace, hasNamespace := labels[ServiceLabelMCSNamespace]
+	ownerName, hasName := labels[ServiceLabelMCSName]
+	return hasNamespace && hasName && ownerNamespace == namespace && ownerName == name
+}
 
 // Annotations
 const (

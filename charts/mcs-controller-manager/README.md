@@ -24,6 +24,14 @@ _See [helm install](https://helm.sh/docs/helm/helm_install/) for command documen
 helm upgrade mcs-controller-manager ./charts/mcs-controller-manager/
 ```
 
+## Derived Service ownership
+
+The `networking.fleet.azure.com/derived-service` label on a `MultiClusterService` identifies its derived Service.
+Before updating or deleting an existing Service, or attaching imported EndpointSlices to it, Fleet verifies that
+the Service's `networking.fleet.azure.com/multi-cluster-service-name` and
+`networking.fleet.azure.com/multi-cluster-service-namespace` labels match the `MultiClusterService`.
+Fleet sets both labels when it creates the derived Service.
+
 ## Parameters
 
 | Parameter | Description | Default |

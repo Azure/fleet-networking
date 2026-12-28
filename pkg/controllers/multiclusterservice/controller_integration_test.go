@@ -449,8 +449,8 @@ var _ = Describe("Name collision fix", func() {
 					Name:      derivedServiceName,
 					Namespace: systemNamespace,
 					Labels: map[string]string{
-						serviceLabelMCSName:      testName,
-						serviceLabelMCSNamespace: testNamespace,
+						objectmeta.ServiceLabelMCSName:      testName,
+						objectmeta.ServiceLabelMCSNamespace: testNamespace,
 					},
 				},
 				Spec: corev1.ServiceSpec{
@@ -569,8 +569,8 @@ var _ = Describe("Name collision fix", func() {
 					Name:      derivedServiceName,
 					Namespace: systemNamespace,
 					Labels: map[string]string{
-						serviceLabelMCSName:      "another-mcs",
-						serviceLabelMCSNamespace: "another-ns",
+						objectmeta.ServiceLabelMCSName:      "another-mcs",
+						objectmeta.ServiceLabelMCSNamespace: "another-ns",
 					},
 				},
 				Spec: corev1.ServiceSpec{
@@ -662,10 +662,10 @@ var _ = Describe("Name collision fix", func() {
 				if service.UID != originalServiceUID {
 					return fmt.Errorf("original derived service UID = %s, want %s; the original service was recreated", service.UID, originalServiceUID)
 				}
-				if got := service.GetLabels()[serviceLabelMCSName]; got != "another-mcs" {
+				if got := service.GetLabels()[objectmeta.ServiceLabelMCSName]; got != "another-mcs" {
 					return fmt.Errorf("original derived service owner name label = %s, want another-mcs", got)
 				}
-				if got := service.GetLabels()[serviceLabelMCSNamespace]; got != "another-ns" {
+				if got := service.GetLabels()[objectmeta.ServiceLabelMCSNamespace]; got != "another-ns" {
 					return fmt.Errorf("original derived service owner namespace label = %s, want another-ns", got)
 				}
 				return nil
