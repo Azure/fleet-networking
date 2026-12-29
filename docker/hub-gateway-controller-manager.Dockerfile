@@ -1,5 +1,5 @@
 # Build the complete Gateway manager package, including its Azure and readiness helpers.
-FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26.10 AS builder
+FROM mcr.microsoft.com/oss/go/microsoft/golang:1.26.12 AS builder
 
 ARG GOOS=linux
 ARG GOARCH=amd64
