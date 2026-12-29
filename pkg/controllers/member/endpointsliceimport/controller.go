@@ -167,7 +167,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// At this moment, the scan uses a first-match logic, as it is guaranteed that if multiple MCSes, either from
 	// one member cluster or from multiple clusters from the fleet, attempt to import the same Service, it is
 	// guaranteed that only one will succeed.
-	derivedSvcName := scanForDerivedServiceName(multiClusterSvcList)
+	derivedSvcName, owner := scanForDerivedServiceName(multiClusterSvcList)
 
 	// Verify if the found derived Service label points to a Service that the controller can associate the
 	// EndpointSlice with. In most cases this check will always pass as the hub cluster will only distribute
@@ -179,7 +179,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// * a connectivity issue has kept the member cluster out of sync with the hub cluster, with the member cluster
 	//   not knowing that a Service has been successfully claimed by itself; or
 	// * the controller for processing MCSes lags, and has not created the derived Service in time.
-	isValid, err := r.isDerivedServiceValid(ctx, derivedSvcName)
+	isValid, err := r.isDerivedServiceValid(ctx, derivedSvcName, owner)
 	switch {
 	case err != nil:
 		klog.ErrorS(err, "Failed to check if derived Service is valid",
@@ -303,7 +303,7 @@ func (r *Reconciler) addEndpointSliceImportCleanupFinalizer(ctx context.Context,
 }
 
 // isDerivedServiceValid returns if a derived Service is valid for EndpointSlice association.
-func (r *Reconciler) isDerivedServiceValid(ctx context.Context, derivedSvcName string) (bool, error) {
+func (r *Reconciler) isDerivedServiceValid(ctx context.Context, derivedSvcName string, owner types.NamespacedName) (bool, error) {
 	// Check if the given name is a valid Service name; this helps guard against user tampering the label.
 	if errs := validation.IsDNS1035Label(derivedSvcName); len(errs) != 0 {
 		return false, nil
@@ -317,24 +317,24 @@ func (r *Reconciler) isDerivedServiceValid(ctx context.Context, derivedSvcName s
 	if err := r.MemberClient.Get(ctx, derivedSvcKey, derivedSvc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return derivedSvc.DeletionTimestamp == nil, nil
+	return derivedSvc.DeletionTimestamp == nil &&
+		objectmeta.IsDerivedServiceOwnedBy(derivedSvc.Labels, owner.Namespace, owner.Name), nil
 }
 
-// scanForDerivedServiceName scans a list of MCSes and returns the first found derived Service label in the list.
-func scanForDerivedServiceName(multiClusterSvcList *fleetnetv1alpha1.MultiClusterServiceList) string {
-	var derivedSvcName string
-	for _, multiClusterSvc := range multiClusterSvcList.Items {
+// scanForDerivedServiceName returns the first derived Service label and the MCS that supplied it.
+func scanForDerivedServiceName(multiClusterSvcList *fleetnetv1alpha1.MultiClusterServiceList) (string, types.NamespacedName) {
+	for i := range multiClusterSvcList.Items {
+		multiClusterSvc := &multiClusterSvcList.Items[i]
 		if multiClusterSvc.DeletionTimestamp != nil {
 			continue
 		}
 
 		svcName, ok := multiClusterSvc.Labels[objectmeta.MultiClusterServiceLabelDerivedService]
 		if ok {
-			derivedSvcName = svcName
-			break
+			return svcName, client.ObjectKeyFromObject(multiClusterSvc)
 		}
 	}
-	return derivedSvcName
+	return "", types.NamespacedName{}
 }
 
 // formatEndpointSliceFromImport formats an EndpointSlice using an EndpointSliceImport.

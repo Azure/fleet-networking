@@ -136,6 +136,10 @@ func svcDerivedByMultiClusterSvc() *corev1.Service {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: fleetSystemNS,
 			Name:      derivedSvcName,
+			Labels: map[string]string{
+				objectmeta.ServiceLabelMCSName:      multiClusterSvcName,
+				objectmeta.ServiceLabelMCSNamespace: memberUserNS,
+			},
 		},
 		Spec: corev1.ServiceSpec{
 			Type: corev1.ServiceTypeLoadBalancer,

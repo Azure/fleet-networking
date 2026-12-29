@@ -186,6 +186,7 @@ func TestScanForDerivedServiceName(t *testing.T) {
 		name                string
 		multiClusterSvcList *fleetnetv1alpha1.MultiClusterServiceList
 		want                string
+		wantOwner           types.NamespacedName
 	}{
 		{
 			name: "should return first found derived svc label",
@@ -208,7 +209,8 @@ func TestScanForDerivedServiceName(t *testing.T) {
 					},
 				},
 			},
-			want: derivedSvcName,
+			want:      derivedSvcName,
+			wantOwner: types.NamespacedName{Namespace: memberUserNS, Name: altMultiClusterSvcName},
 		},
 		{
 			name: "no derived svc label",
@@ -228,8 +230,8 @@ func TestScanForDerivedServiceName(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := scanForDerivedServiceName(tc.multiClusterSvcList); got != tc.want {
-				t.Fatalf("scanForDerivedServiceName(%+v) = %s, want %s", tc.multiClusterSvcList, got, tc.want)
+			if got, gotOwner := scanForDerivedServiceName(tc.multiClusterSvcList); got != tc.want || gotOwner != tc.wantOwner {
+				t.Fatalf("scanForDerivedServiceName() = (%q, %v), want (%q, %v)", got, gotOwner, tc.want, tc.wantOwner)
 			}
 		})
 	}
@@ -269,6 +271,14 @@ func TestFormatEndpointSliceFromImport(t *testing.T) {
 // TestIsDerivedServiceValid tests the isDerivedServiceValid function.
 func TestIsDerivedServiceValid(t *testing.T) {
 	deletionTimestamp := metav1.Now()
+	owner := types.NamespacedName{Namespace: memberUserNS, Name: multiClusterSvcName}
+	ownedService := svcDerivedByMultiClusterSvc()
+	unlabeledService := ownedService.DeepCopy()
+	unlabeledService.Labels = nil
+	partialOwnerService := ownedService.DeepCopy()
+	delete(partialOwnerService.Labels, objectmeta.ServiceLabelMCSNamespace)
+	otherOwnerService := ownedService.DeepCopy()
+	otherOwnerService.Labels[objectmeta.ServiceLabelMCSName] = "another-mcs"
 
 	testCases := []struct {
 		name           string
@@ -279,13 +289,23 @@ func TestIsDerivedServiceValid(t *testing.T) {
 		{
 			name:           "derived svc is valid",
 			derivedSvcName: derivedSvcName,
-			derivedSvc: &corev1.Service{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: fleetSystemNS,
-					Name:      derivedSvcName,
-				},
-			},
-			want: true,
+			derivedSvc:     ownedService,
+			want:           true,
+		},
+		{
+			name:           "derived svc has no owner labels",
+			derivedSvcName: derivedSvcName,
+			derivedSvc:     unlabeledService,
+		},
+		{
+			name:           "derived svc has partial owner labels",
+			derivedSvcName: derivedSvcName,
+			derivedSvc:     partialOwnerService,
+		},
+		{
+			name:           "derived svc belongs to another MCS in the same namespace",
+			derivedSvcName: derivedSvcName,
+			derivedSvc:     otherOwnerService,
 		},
 		{
 			name:           "derived svc is invalid (bad name)",
@@ -304,6 +324,7 @@ func TestIsDerivedServiceValid(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace:         fleetSystemNS,
 					Name:              derivedSvcName,
+					Labels:            ownedService.Labels,
 					DeletionTimestamp: &deletionTimestamp,
 					Finalizers: []string{
 						// Note that fake client will reject an object if it is deleted (has the
@@ -332,7 +353,7 @@ func TestIsDerivedServiceValid(t *testing.T) {
 				FleetSystemNamespace: fleetSystemNS,
 			}
 
-			if got, err := reconciler.isDerivedServiceValid(ctx, tc.derivedSvcName); got != tc.want || err != nil {
+			if got, err := reconciler.isDerivedServiceValid(ctx, tc.derivedSvcName, owner); got != tc.want || err != nil {
 				t.Fatalf("isDerivedServiceValid(%+v) = %t, %v, want %t, no error", tc.derivedSvcName, got, err, tc.want)
 			}
 		})
