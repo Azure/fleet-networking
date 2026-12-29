@@ -1114,7 +1114,7 @@ func TestHandleUpdateDoesNotAdoptUnownedService(t *testing.T) {
 	r := multiClusterServiceReconciler(fakeClient)
 
 	result, err := r.handleUpdate(ctx, mcs)
-	if err != nil || !result.Requeue {
+	if err != nil || result.RequeueAfter != mcsRetryInterval {
 		t.Fatalf("handleUpdate() = (%+v, %v), want retry without error", result, err)
 	}
 	if _, found := mcs.Labels[objectmeta.MultiClusterServiceLabelDerivedService]; found {
